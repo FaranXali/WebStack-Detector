@@ -6,9 +6,9 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | Phase | Name                                        | Status                   |
 | ----- | ------------------------------------------- | ------------------------ |
 | 0     | Planning                                    | Complete (specification) |
-| 1     | Project setup and environment configuration | **Complete**             |
-| 2     | Database                                    | Next                     |
-| 3     | Fingerprint engine                          | Not started              |
+| 1     | Project setup and environment configuration | Complete                 |
+| 2     | Database                                    | **Complete**             |
+| 3     | Fingerprint engine                          | Next                     |
 | 4     | Website scanner                             | Not started              |
 | 5     | GitHub analyzer                             | Not started              |
 | 6     | Background processing                       | Not started              |
@@ -54,3 +54,41 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 Database models and migrations (Phase 2), fingerprint logic (Phase 3), scanners (Phases 4–5),
 queues and workers (Phase 6), product pages and routing (Phase 7), authentication and PDF export
 (Phase 9).
+
+---
+
+## Phase 2 — Database
+
+**Objective:** a working PostgreSQL database that models every blueprint entity, enforces its rules,
+and can be migrated, seeded and tested reproducibly — still no detection logic.
+
+### Work items
+
+- [x] Prisma schema for all nine blueprint models (`User`, `Scan`, `Technology`, `Category`,
+      `Subcategory`, `TechnologyCategory`, `Fingerprint`, `Detection`, `Evidence`)
+- [x] Enums for scan type/status, confidence, fingerprint type/source and evidence type
+- [x] Relationships with explicit delete behaviour (cascade per-scan data, restrict catalogue rows,
+      null evidence links when a rule is deleted)
+- [x] Initial migration committed; CHECK constraints for owner XOR and confidence range appended as
+      SQL because Prisma cannot express them
+- [x] Indexes for dashboards, polling, evidence lookup and the 30-day retention sweep
+- [x] Idempotent seed: 26 technologies, 9 categories, 11 subcategories, one classification each
+- [x] Database integration tests in a separate `stackscan_test` database and `npm run test:db`
+- [x] Documentation: `docs/DATABASE.md`, architecture data-model section, development workflow
+
+### Acceptance criteria
+
+- [x] `npm run db:validate` passes and the client generates without warnings.
+- [x] `npm run db:migrate` applies the initial migration to a clean database.
+- [x] Both CHECK constraints exist in PostgreSQL and reject invalid writes.
+- [x] `npm run db:seed` is safe to run twice and produces identical counts.
+- [x] `npm run test:db` passes against `stackscan_test`, including cascade and restrict behaviour.
+- [x] `npm test` still passes without PostgreSQL running.
+- [x] `npm run typecheck`, `npm run lint` and `npm run format:check` pass.
+- [x] No detection rules, scans or fabricated records are seeded.
+
+### Explicitly out of scope in Phase 2
+
+Fingerprint rules and matching (Phase 3), scanners (Phases 4–5), the scheduled 30-day deletion job
+(Phase 6), product pages (Phase 7), authentication and report export (Phase 9), and any migration of
+the `TechnologyCategory` subcategory/category consistency rule into a composite foreign key.

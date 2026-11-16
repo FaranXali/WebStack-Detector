@@ -10,7 +10,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
-    "db:studio": "prisma studio"
+    "db:migrate": "prisma migrate dev",
+    "db:seed": "prisma db seed",
+    "db:studio": "prisma studio",
+    "test:db": "tsx test/db/prepare.ts && vitest run --config vitest.db.config.ts"
   },
   "dependencies": {
     "@fastify/cors": "11.4.3",

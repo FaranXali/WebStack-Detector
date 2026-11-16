@@ -10,17 +10,19 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 1 complete — project setup and environment configuration.** There is no scanning
-functionality yet. Current capabilities:
+**Phase 2 complete — database.** There is no scanning functionality yet. Current capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
 - Fastify API with environment validation, security headers, CORS and rate limiting.
 - `/health` (liveness) and `/health/ready` (PostgreSQL + Redis readiness) endpoints.
-- Prisma configured for PostgreSQL (schema models arrive in Phase 2).
+- PostgreSQL schema for the full blueprint data model: users, scans, technologies, categories,
+  fingerprints, detections and evidence, with migrations, indexes and database-level constraints.
+- Idempotent seed with 26 technologies, 9 categories and 11 subcategories.
+- Database integration tests against a separate `stackscan_test` database.
 - Local PostgreSQL and Redis via Docker Compose.
 - A design-token layer and one real screen: the System status page.
 
-See [`PLAN.md`](PLAN.md) for phase progress.
+See [`PLAN.md`](PLAN.md) for phase progress and [`docs/DATABASE.md`](docs/DATABASE.md) for the schema.
 
 ## Requirements
 
@@ -42,8 +44,11 @@ Copy-Item .env.example apps/api/.env
 # 3. Start PostgreSQL and Redis, and wait until both are healthy
 npm run services:up
 
-# 4. Generate the Prisma client, then run API + web together
-npm run db:generate
+# 4. Create the schema and load the technology catalogue
+npm run db:migrate
+npm run db:seed
+
+# 5. Run API + web together
 npm run dev
 ```
 
@@ -53,16 +58,19 @@ npm run dev
 
 ## Scripts
 
-| Command                                 | Purpose                          |
-| --------------------------------------- | -------------------------------- |
-| `npm run dev`                           | API and web dev servers together |
-| `npm run dev:api` / `npm run dev:web`   | One server at a time             |
-| `npm run typecheck`                     | TypeScript, all workspaces       |
-| `npm run lint` / `npm run lint:fix`     | ESLint (type-aware)              |
-| `npm run format`                        | Prettier write                   |
-| `npm test`                              | Vitest (API + web projects)      |
-| `npm run services:up` / `services:down` | Docker Compose lifecycle         |
-| `npm run db:generate` / `db:validate`   | Prisma client and schema checks  |
+| Command                                 | Purpose                           |
+| --------------------------------------- | --------------------------------- |
+| `npm run dev`                           | API and web dev servers together  |
+| `npm run dev:api` / `npm run dev:web`   | One server at a time              |
+| `npm run typecheck`                     | TypeScript, all workspaces        |
+| `npm run lint` / `npm run lint:fix`     | ESLint (type-aware)               |
+| `npm run format`                        | Prettier write                    |
+| `npm test`                              | Vitest (API + web projects)       |
+| `npm run test:db`                       | Database tests (needs PostgreSQL) |
+| `npm run services:up` / `services:down` | Docker Compose lifecycle          |
+| `npm run db:generate` / `db:validate`   | Prisma client and schema checks   |
+| `npm run db:migrate`                    | Create and apply migrations       |
+| `npm run db:seed`                       | Load the technology catalogue     |
 
 ## Repository layout
 
@@ -77,6 +85,7 @@ docs              Blueprint, architecture, development notes
 
 - [`docs/PROJECT_BLUEPRINT.md`](docs/PROJECT_BLUEPRINT.md) — product and system specification
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module boundaries and dependency rules
+- [`docs/DATABASE.md`](docs/DATABASE.md) — schema, constraints, migrations, seed and database tests
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — environment variables, commands, troubleshooting
 
 ## Scope

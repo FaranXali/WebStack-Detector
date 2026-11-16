@@ -12,6 +12,8 @@ export default defineConfig({
   schema: 'prisma/schema.prisma',
   migrations: {
     path: 'prisma/migrations',
+    // Run with `npm run db:seed` so `npx` resolves the local tsx.
+    seed: 'npx tsx prisma/seed.ts',
   },
   datasource: {
     url: process.env['DATABASE_URL'] ?? '',

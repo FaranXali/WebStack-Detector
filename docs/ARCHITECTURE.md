@@ -75,9 +75,31 @@ GitHub tree, which is what makes one rule set reusable for both inputs.
 Confidence is derived from evidence weights, not from the number of matching rules; correlated
 evidence from one source must not be counted as independent proof.
 
-## Phase 1 structure
+## Data model
+
+The relational model is documented in [`DATABASE.md`](DATABASE.md). Three properties matter at the
+architecture level:
+
+- A scan has exactly one owner, enforced by a CHECK constraint rather than trust in one code path.
+- There is one detection per technology per scan; additional proof is evidence, not another
+  detection, which is what lets confidence be computed from evidence weights.
+- Catalogue rows (technologies, categories, fingerprints) are global and preserved; per-scan rows
+  cascade away, so 30-day retention is a single delete.
+
+Only `services/` touches Prisma. Routes, the fingerprint engine and scanners receive data through
+service functions and shared types, so replacing persistence never means rewriting detection logic.
+
+## Repository structure
 
 ```
+apps/api
+  prisma/
+    schema.prisma     models, enums and indexes
+    migrations/       SQL history, including CHECK constraints Prisma cannot express
+    seed.ts           idempotent global technology catalogue
+  test/db/            PostgreSQL integration tests (own script and database)
+  vitest.db.config.ts separate project so unit tests need no infrastructure
+
 apps/api/src
   index.ts            process lifecycle: load env → build → listen → graceful shutdown
   server.ts           buildServer(): plugins + routes, no listening (testable)
@@ -107,3 +129,6 @@ apps/web/src
 | Prisma 7 `prisma-client` generator with explicit output | Prisma 7 emits TypeScript into the repository and requires a driver adapter; implicit `node_modules` generation no longer applies |
 | Design tokens in CSS `@theme` (Tailwind 4)              | One file owns the visual language, so consistency does not depend on discipline                                                   |
 | TypeScript pinned to 5.9.x                              | `typescript-eslint` does not yet support the TypeScript 7 compiler; type-aware linting is worth more than a newer compiler        |
+| Owner XOR and confidence range added as SQL constraints | Prisma cannot express CHECK constraints, and the rules must hold for seeds, scripts and workers, not only API routes              |
+| Database tests are a separate Vitest project            | `npm test` stays infrastructure-free; `npm run test:db` exercises the real migration SQL against `stackscan_test`                 |
+| Seed is upsert-only and contains no scans               | Repeatable in every environment, and no fabricated detection data can ever reach a report                                         |

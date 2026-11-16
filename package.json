@@ -25,11 +25,14 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:db": "npm run test:db --workspace @stackscan/api",
     "services:up": "docker compose up -d --wait",
     "services:down": "docker compose down",
     "services:status": "docker compose ps",
     "db:generate": "npm run db:generate --workspace @stackscan/api",
-    "db:validate": "npm run db:validate --workspace @stackscan/api"
+    "db:validate": "npm run db:validate --workspace @stackscan/api",
+    "db:migrate": "npm run db:migrate --workspace @stackscan/api",
+    "db:seed": "npm run db:seed --workspace @stackscan/api"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

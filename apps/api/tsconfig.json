@@ -7,6 +7,13 @@
     // with explicit .ts specifiers so that tsx can resolve them.
     "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "prisma.config.ts", "vitest.config.ts"],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "prisma/**/*.ts",
+    "prisma.config.ts",
+    "vitest.config.ts",
+    "vitest.db.config.ts"
+  ],
   "exclude": ["src/generated"]
 }

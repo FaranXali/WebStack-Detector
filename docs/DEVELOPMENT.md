@@ -29,9 +29,22 @@ npm run services:up
 # 4. Generate the Prisma client (generated code is gitignored)
 npm run db:generate
 
-# 5. Run the API and web client together
+# 5. Create the schema in the development database
+npm run db:migrate
+
+# 6. Load the technology catalogue (idempotent, safe to re-run)
+npm run db:seed
+
+# 7. Run the API and web client together
 npm run dev
 ```
+
+`db:migrate` applies `apps/api/prisma/migrations` to the database in `DATABASE_URL` and regenerates
+the client. The migration is the source of truth: never edit an applied migration, add a new one.
+
+`db:seed` loads the global catalogue (technologies, categories, subcategories). It uses upserts only,
+so running it again updates copy instead of duplicating rows. It deliberately contains no scans,
+detections or fingerprints.
 
 | URL                                | What it is                               |
 | ---------------------------------- | ---------------------------------------- |
@@ -88,6 +101,9 @@ Never commit `apps/api/.env`. `.gitignore` excludes `.env` and every `.env.*` ex
 | `npm run services:status`                      | `docker compose ps`                                  |
 | `npm run services:down`                        | Stop containers; named volumes keep data             |
 | `npm run db:generate` / `npm run db:validate`  | Prisma client and schema                             |
+| `npm run db:migrate`                           | Create/apply migrations in development               |
+| `npm run db:seed`                              | Load the technology catalogue (idempotent)           |
+| `npm run test:db`                              | Database integration tests (needs PostgreSQL)        |
 | `npm run db:studio --workspace @stackscan/api` | Prisma Studio                                        |
 
 ## Database notes (Prisma 7)
@@ -100,8 +116,33 @@ Prisma 7 differs from older tutorials in ways that produce confusing errors:
   the schema fails validation with `P1012`.
 - **The client is generated into the source tree** (`apps/api/src/generated/prisma`) and is
   gitignored. Run `npm run db:generate` after a fresh clone and after every schema change.
-- **No models yet.** Phase 1 configures the connection only; models and migrations belong to Phase 2.
-  `prisma migrate` has nothing to apply until then.
+- **CHECK constraints live in the migration, not the schema.** Prisma cannot express them, so
+  `Scan_owner_exactly_one` and `Detection_confidence_score_range` are appended to the initial
+  migration SQL. `npm run db:validate` will not warn if they are missing — only `npm run test:db`
+  proves they are applied.
+- **Migrations need a shadow database.** `prisma migrate dev` diffs the schema against a temporary
+  database, which requires the PostgreSQL role to be able to create one. The local `stackscan` user
+  is a superuser, so this works out of the box; a restricted production role needs
+  `shadowDatabaseUrl` in `prisma.config.ts`.
+
+## Database workflow
+
+```powershell
+# After editing prisma/schema.prisma
+npm run db:migrate              # creates a migration, applies it, regenerates the client
+npm run db:validate             # schema syntax only
+npm run test:db                 # applies migrations to stackscan_test and runs the rules tests
+```
+
+The seed command is registered in `apps/api/prisma.config.ts` under `migrations.seed`, so
+`npm run db:seed` works from any environment without a global `tsx` install.
+
+`npm run test:db` uses a **separate database**, `stackscan_test`, so integration tests never truncate
+your development data. The default connection is
+`postgresql://stackscan:stackscan@localhost:5432/stackscan_test`; override it with
+`TEST_DATABASE_URL`. The script creates the database if needed and applies migrations with
+`prisma migrate deploy`, then runs Vitest sequentially. See [`DATABASE.md`](DATABASE.md) for the full
+schema.
 
 ## Install scripts and npm 11
 
@@ -169,6 +210,26 @@ because a moved port would break the CORS allowlist and the proxy expectation.
 Both the API and the Prisma CLI read `apps/api/.env`. Run Prisma through the root scripts (which use
 `--workspace`) or from `apps/api`; running `npx prisma` from the repository root will not see the file.
 
+### `prisma migrate dev` complains about the shadow database
+
+`prisma migrate dev` creates and drops a temporary shadow database to diff the schema. If the role in
+`DATABASE_URL` cannot create databases, Prisma reports `P3014`. Either grant `CREATEDB` to that role
+or set `shadowDatabaseUrl` in `prisma.config.ts`. `prisma migrate deploy` (used by `test:db`) does not
+need a shadow database.
+
+### `npm run test:db` cannot create `stackscan_test`
+
+The prepare script connects to the `postgres` maintenance database and runs `CREATE DATABASE`. If it
+fails, PostgreSQL is down (`npm run services:up`) or the credentials in `TEST_DATABASE_URL` differ
+from `compose.yaml`. The database name is validated to be a plain identifier before it is
+interpolated into SQL.
+
+### The seed reports an unknown category or subcategory
+
+The seed resolves categories by name from its own in-memory data, so this error means a technology
+references a category or subcategory that is missing from `CATEGORIES` in
+`apps/api/prisma/seed.ts`. It fails before writing the technology, leaving the catalogue unchanged.
+
 ### The web app shows "API unreachable"
 
 The API process is not answering. Start it with `npm run dev:api`. A 502 from the Vite proxy is the
@@ -189,9 +250,29 @@ configuration error at boot.
 Readiness is tested against stubbed probe results. Whether real PostgreSQL and Redis are reachable is
 an environment fact, verified by running the stack, not by a unit test.
 
+### Database tests
+
+`npm run test:db` is a **third** project (`vitest.db.config.ts`), kept out of `npm test` so the
+default suite needs no infrastructure. It runs against `stackscan_test` and covers what only
+PostgreSQL can prove:
+
+- the owner XOR constraint (neither and both rejected, guest and user accepted);
+- one detection per technology per scan (`P2002`);
+- the confidence range including both boundaries;
+- scan deletion cascading to detections and evidence while preserving the catalogue;
+- fingerprint deletion nulling evidence instead of deleting it;
+- `RESTRICT` when deleting a technology that has detections;
+- running the seed twice producing the same counts.
+
+Test files share one database, so `fileParallelism` is disabled and each test truncates all tables
+first. The tests exercise the migration SQL, not a schema pushed from the Prisma schema, which is why
+they also catch a missing CHECK constraint.
+
 ## Current limitations
 
 - The API runs through `tsx`; there is no production bundling step yet (Phase 11).
-- There are no database models or migrations (Phase 2).
+- The database has a complete schema and catalogue, but no fingerprint rules yet (Phase 3).
+- 30-day retention is supported by the schema and indexes; the deletion job arrives with scheduled
+  work in Phase 6.
 - The web client has one screen and no router (Phase 7 adds product pages).
 - Realtime updates are not implemented; the System screen refreshes on demand.

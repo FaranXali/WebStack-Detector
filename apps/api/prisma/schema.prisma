@@ -1,8 +1,9 @@
 // StackScan database schema.
 //
-// Phase 1 defines the connection only. Models, relations, enums, indexes and
-// migrations are Phase 2 and are deliberately absent so that schema design is
-// not rushed into the environment-setup phase.
+// Phase 2 defines the full relational model from the blueprint (§5). Behaviour
+// that Prisma cannot express — the scan owner XOR and the confidence range — is
+// added as SQL constraints in the initial migration, because those rules must
+// hold even for writes that bypass this application.
 
 generator client {
   // Prisma 7 generates plain TypeScript into the repository (no node_modules
@@ -21,4 +22,224 @@ datasource db {
   // Prisma 7 no longer accepts `url` here. The connection string is declared in
   // prisma.config.ts for the CLI, and passed to PrismaClient via a driver
   // adapter at runtime (see src/services/database.ts).
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum ScanType {
+  WEBSITE
+  GITHUB
+}
+
+enum ScanStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum ConfidenceLevel {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+/// The eight detection mechanisms from blueprint §6. Shared by fingerprints and
+/// the evidence they produce, so a rule and its proof speak the same vocabulary.
+enum FingerprintType {
+  HTTP_HEADER
+  HTML_PATTERN
+  JS_GLOBAL
+  SCRIPT_SOURCE
+  CSS_SOURCE
+  DEPENDENCY_MANIFEST
+  SOURCE_IMPORT
+  FRAMEWORK_CONFIG
+}
+
+/// Which scanner a fingerprint is valid for. BOTH rules run in each scanner.
+enum FingerprintSource {
+  WEBSITE
+  GITHUB
+  BOTH
+}
+
+enum EvidenceType {
+  HTTP_HEADER
+  HTML_PATTERN
+  JS_GLOBAL
+  SCRIPT_SOURCE
+  CSS_SOURCE
+  DEPENDENCY_MANIFEST
+  SOURCE_IMPORT
+  FRAMEWORK_CONFIG
+}
+
+// ---------------------------------------------------------------------------
+// Identity and scans
+// ---------------------------------------------------------------------------
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  googleId  String?  @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  scans Scan[]
+}
+
+model Scan {
+  id          String     @id @default(cuid())
+  /// Exactly one of userId / guestId is set; enforced by a CHECK constraint.
+  userId      String?
+  guestId     String?
+  target      String
+  scanType    ScanType
+  status      ScanStatus @default(PENDING)
+  startedAt   DateTime?
+  completedAt DateTime?
+  createdAt   DateTime   @default(now())
+
+  user       User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  detections Detection[]
+
+  // Dashboard queries: a user's scans, newest first.
+  @@index([userId, createdAt])
+  // Guest lookups are by opaque cookie value.
+  @@index([guestId])
+  // Polling a scan's progress filters by status.
+  @@index([status])
+  // Retention: delete scans older than 30 days.
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Technology catalogue
+// ---------------------------------------------------------------------------
+
+model Technology {
+  id          String   @id @default(cuid())
+  name        String
+  /// Stable, URL-safe identifier used by seeds and reports.
+  slug        String   @unique
+  description String?
+  website     String?
+  createdAt   DateTime @default(now())
+
+  fingerprints Fingerprint[]
+  detections   Detection[]
+  categories   TechnologyCategory[]
+
+  @@index([name])
+}
+
+model Category {
+  id          String  @id @default(cuid())
+  name        String  @unique
+  description String?
+
+  subcategories Subcategory[]
+  technologies  TechnologyCategory[]
+}
+
+model Subcategory {
+  id         String @id @default(cuid())
+  categoryId String
+  name       String
+
+  category     Category             @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  technologies TechnologyCategory[]
+
+  @@unique([categoryId, name])
+  @@index([categoryId])
+}
+
+/// Classifies a technology. One classification per category, with an optional
+/// subcategory, so a technology cannot be listed twice in the same category.
+model TechnologyCategory {
+  id            String  @id @default(cuid())
+  technologyId  String
+  categoryId    String
+  subcategoryId String?
+
+  technology  Technology   @relation(fields: [technologyId], references: [id], onDelete: Cascade)
+  category    Category     @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  subcategory Subcategory? @relation(fields: [subcategoryId], references: [id], onDelete: SetNull)
+
+  @@unique([technologyId, categoryId])
+  @@index([categoryId])
+  @@index([subcategoryId])
+}
+
+// ---------------------------------------------------------------------------
+// Detection rules and results
+// ---------------------------------------------------------------------------
+
+model Fingerprint {
+  id            String            @id @default(cuid())
+  technologyId  String
+  name          String
+  type          FingerprintType
+  source        FingerprintSource
+  /// Rule-specific shape (pattern, header name, file glob…). JSONB, because the
+  /// eight mechanisms do not share a structure.
+  configuration Json
+  enabled       Boolean           @default(true)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  technology Technology @relation(fields: [technologyId], references: [id], onDelete: Cascade)
+  evidence   Evidence[]
+
+  @@unique([technologyId, name])
+  @@index([technologyId])
+  @@index([type])
+  @@index([source])
+  @@index([enabled])
+}
+
+model Detection {
+  id              String          @id @default(cuid())
+  scanId          String
+  technologyId    String
+  /// Null means the version could not be determined — never a guess.
+  detectedVersion String?
+  /// 0–100. Enforced by a CHECK constraint; heuristic, not a probability.
+  confidenceScore Int
+  confidenceLevel ConfidenceLevel
+  createdAt       DateTime        @default(now())
+
+  scan       Scan       @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  technology Technology @relation(fields: [technologyId], references: [id], onDelete: Restrict)
+  evidence   Evidence[]
+
+  // One result per technology per scan; additional proof attaches as evidence.
+  @@unique([scanId, technologyId])
+  @@index([scanId])
+  @@index([technologyId])
+  @@index([confidenceLevel])
+}
+
+model Evidence {
+  id            String       @id @default(cuid())
+  detectionId   String
+  fingerprintId String?
+  evidenceType  EvidenceType
+  /// Concrete origin: header name, script URL, manifest path, config file…
+  source        String
+  description   String
+  /// The exact matched text, kept so a report can show why detection happened.
+  matchedValue  String
+  createdAt     DateTime     @default(now())
+
+  detection   Detection   @relation(fields: [detectionId], references: [id], onDelete: Cascade)
+  // Deleting a rule must not erase history: the evidence survives, unlinked.
+  fingerprint Fingerprint? @relation(fields: [fingerprintId], references: [id], onDelete: SetNull)
+
+  @@index([detectionId])
+  @@index([fingerprintId])
 }
