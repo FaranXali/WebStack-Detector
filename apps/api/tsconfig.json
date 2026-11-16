@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"],
+    // Prisma 7 emits TypeScript into the source tree and imports generated files
+    // with explicit .ts specifiers so that tsx can resolve them.
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts", "prisma.config.ts", "vitest.config.ts"],
+  "exclude": ["src/generated"]
+}

@@ -1,0 +1,30 @@
+/**
+ * Error messages are shown to the person debugging the environment, so they are
+ * surfaced (not swallowed) — but bounded, because a driver can produce very long
+ * strings and the payload ends up in an HTTP response.
+ */
+const MAX_ERROR_LENGTH = 300
+
+function readRawMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'string') return error
+
+  // Some libraries throw plain objects with a message field; treat them the same
+  // way rather than reporting "Unknown error" for a message we do have.
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message: unknown = error.message
+    if (typeof message === 'string') return message
+  }
+
+  return ''
+}
+
+export function toErrorMessage(error: unknown): string {
+  // Driver messages are frequently multi-line; collapse the whitespace so a
+  // single-line UI element can display the whole message.
+  const normalized = readRawMessage(error).replace(/\s+/g, ' ').trim()
+
+  if (normalized.length === 0) return 'Unknown error'
+  if (normalized.length <= MAX_ERROR_LENGTH) return normalized
+  return `${normalized.slice(0, MAX_ERROR_LENGTH - 1)}…`
+}

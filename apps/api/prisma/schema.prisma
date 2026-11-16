@@ -1,0 +1,24 @@
+// StackScan database schema.
+//
+// Phase 1 defines the connection only. Models, relations, enums, indexes and
+// migrations are Phase 2 and are deliberately absent so that schema design is
+// not rushed into the environment-setup phase.
+
+generator client {
+  // Prisma 7 generates plain TypeScript into the repository (no node_modules
+  // generation). The explicit output path is required by this generator.
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+
+  // Generated code imports sibling files with .ts extensions, which is what
+  // tsx resolves at runtime in this project.
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Prisma 7 no longer accepts `url` here. The connection string is declared in
+  // prisma.config.ts for the CLI, and passed to PrismaClient via a driver
+  // adapter at runtime (see src/services/database.ts).
+}

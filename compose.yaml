@@ -1,0 +1,51 @@
+# StackScan local development services.
+#
+# Credentials here are development-only defaults, bound to localhost. They are
+# not secrets and must never be reused outside a developer machine.
+#
+#   npm run services:up      start and wait for healthchecks
+#   npm run services:status  inspect health
+#   npm run services:down    stop (data is kept in named volumes)
+
+name: stackscan
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: stackscan-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: stackscan
+      POSTGRES_PASSWORD: stackscan
+      POSTGRES_DB: stackscan
+    ports:
+      # Loopback only: the database is never exposed to the network.
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U stackscan -d stackscan']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: stackscan-redis
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '127.0.0.1:6379:6379'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres-data:
+  redis-data:

@@ -1,0 +1,12 @@
+# Normalize line endings to LF in the repository.
+# This keeps diffs clean on Windows and avoids CRLF churn in CI or Linux containers.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.pdf binary

@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build output
+dist/
+dist-ssr/
+build/
+*.tsbuildinfo
+
+# Generated code (Prisma 7 emits TypeScript into the source tree)
+apps/api/src/generated/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Test output
+coverage/
+.vitest/
+
+# Tooling caches
+.vite/
+.eslintcache
+.prettiercache
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Local Docker data (if ever bind-mounted)
+.docker/
