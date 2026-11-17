@@ -28,7 +28,8 @@ Technology * ── * Category   (via TechnologyCategory)
   extra proof attaches as additional evidence rather than more detection rows.
 - **Evidence** records why the engine believed a detection: the mechanism, the concrete source and
   the exact matched value.
-- **Fingerprint** is a reusable detection rule owned by a technology. Rules arrive in Phase 3.
+- **Fingerprint** is a reusable detection rule owned by a technology, stored as JSONB and seeded from
+  the validated catalogue (92 rules as of Phase 3).
 - **Technology**, **Category**, **Subcategory** and **TechnologyCategory** form the global
   catalogue. Catalogue rows are never deleted by scan retention.
 
@@ -124,8 +125,9 @@ diffing fight the schema, which is not worth it at this size.
 | `enabled`                 | boolean   | default `true`                            |
 | `createdAt` / `updatedAt` | timestamp | audit                                     |
 
-`configuration` is JSONB because eight mechanisms do not share a structure. Rule validation belongs
-to Phase 3, not to the database.
+`configuration` is JSONB because eight mechanisms do not share a structure. Validation belongs to the
+engine (`apps/api/src/fingerprint/rule-schema.ts`), which checks rules both when they are seeded and
+when they are loaded; see [`FINGERPRINTS.md`](FINGERPRINTS.md).
 
 ### `Detection`
 
@@ -221,8 +223,10 @@ The seed (`apps/api/prisma/seed.ts`):
 
 - inserts the 26 technologies from blueprint §6, 9 categories, 11 subcategories and one
   classification per technology;
+- inserts the 92 validated fingerprint rules from the engine catalogue, keyed per technology and name;
 - performs upserts only, so it can run on every environment and repeatedly;
-- contains no scans, detections or fingerprints — rules are Phase 3, demo scans would be fake data.
+- never re-enables a rule an operator disabled;
+- contains no scans or detections — fabricated scan data would end up in a report.
 
 The command is registered in `prisma.config.ts` (`migrations.seed`) and runs through `npx tsx`, so it
 does not depend on a globally installed tsx.

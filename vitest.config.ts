@@ -15,7 +15,8 @@ export default defineConfig({
           environment: 'node',
           // Database integration tests live in test/db and run via `npm run
           // test:db`, so the default suite needs no infrastructure.
-          include: ['test/*.test.ts'],
+          include: ['test/**/*.test.ts'],
+          exclude: ['test/db/**'],
         },
       },
       {

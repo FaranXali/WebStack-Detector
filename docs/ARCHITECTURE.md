@@ -31,12 +31,16 @@ module layout and review, not by network hops.
 
 ## Workspaces
 
-| Workspace                               | Responsibility                                         | Must not                                                       |
-| --------------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------- |
-| `apps/api`                              | HTTP transport, validation, persistence, orchestration | Contain UI code or HTML parsing rules                          |
-| `apps/web`                              | Presentation, client state, design system              | Talk to PostgreSQL or Redis directly                           |
-| `packages/shared`                       | Contracts and types used by more than one workspace    | Contain runtime dependencies on Node-only or browser-only APIs |
-| `packages/fingerprint-engine` (Phase 3) | Pure detection logic over normalized evidence          | Import Fastify, Prisma, a scanner, or `fetch`                  |
+| Workspace         | Responsibility                                         | Must not                                                       |
+| ----------------- | ------------------------------------------------------ | -------------------------------------------------------------- |
+| `apps/api`        | HTTP transport, validation, persistence, orchestration | Contain UI code                                                |
+| `apps/web`        | Presentation, client state, design system              | Talk to PostgreSQL or Redis directly                           |
+| `packages/shared` | Contracts and types used by more than one workspace    | Contain runtime dependencies on Node-only or browser-only APIs |
+
+The fingerprint engine is a module inside `apps/api` (`src/fingerprint/`), not a separate workspace.
+Both scanners will live in the same process, so a package boundary would add build complexity without
+adding isolation. The purity property is enforced instead by an ESLint `no-restricted-imports` block
+that rejects Fastify, Prisma, Redis, BullMQ and `node:fs`/`node:http` inside that directory.
 
 ## Dependency rules
 
@@ -44,15 +48,17 @@ The rules exist to protect one property from the blueprint: **the website scanne
 analyzer must share a single detection engine, and that engine must not depend on either scanner.**
 
 1. `shared` has no dependencies on any other workspace.
-2. `fingerprint-engine` may depend on `shared` only. It receives normalized evidence and returns
-   detections. It performs no I/O — no HTTP, no database, no file system.
-3. Scanners (`website`, `github`) depend on `shared` and produce evidence. They do not import the
-   detection engine's internals; they call one public `analyze(evidence)` entry point.
+2. The engine (`apps/api/src/fingerprint`) may import `shared` and its own modules only. It receives
+   normalized observations and returns detections. It performs no I/O — no HTTP, no database, no file
+   system. Lint enforces the import list; tests prove it runs with plain objects.
+3. Scanners (`website`, `github`) depend on `shared`, produce observations, and call the engine's
+   public `detect(source, observations)` entry point. They never import rule internals.
 4. The API depends on scanners, the engine, and persistence. It never re-implements detection.
+   Only `services/fingerprint-rules.ts` translates `Fingerprint` rows into validated rules.
 5. The web app depends on `shared` for contract types. It never imports server code.
 
 If a proposed change needs to break rule 2, the design is wrong: move the I/O into the scanner and
-pass the result across the evidence boundary.
+pass the result across the observation boundary.
 
 ## Request lifecycle (target design)
 
@@ -68,12 +74,25 @@ Scans are stateless from the API's point of view: the API creates work, workers 
 
 ## Evidence is the boundary
 
-Both scanners emit the same normalized shapes (headers, HTML markers, script and CSS sources,
+Both scanners emit the same normalized observations (headers, HTML markers, script and CSS sources,
 dependency manifests, source imports, configuration files). The engine never inspects raw HTML or a
-GitHub tree, which is what makes one rule set reusable for both inputs.
+GitHub tree, which is what makes one rule set reusable for both inputs. The contract lives in
+`packages/shared/src/detection.ts`.
+
+The engine pipeline:
+
+1. **Normalize** — lower-case header names, trim fields, drop empty entries, de-duplicate, cap sizes
+   (5,000 observations, 1 MB HTML, 500 KB CSS).
+2. **Match** — each compiled rule sees only observations of its own mechanism and source
+   (`WEBSITE`, `GITHUB` or `BOTH`).
+3. **Score** — the best weight per `group`, summed and capped at 100; HIGH ≥ 70, MEDIUM ≥ 40, LOW ≥ 1.
+4. **Resolve versions** — pinned values only; distinct candidates produce `null` plus
+   `conflict: true`, never a guess.
 
 Confidence is derived from evidence weights, not from the number of matching rules; correlated
-evidence from one source must not be counted as independent proof.
+evidence from one source must not be counted as independent proof. Rules are stored as JSONB and
+validated on seed and on load; a malformed row is reported and skipped rather than failing a scan.
+Details, weights and the full coverage matrix are in [`FINGERPRINTS.md`](FINGERPRINTS.md).
 
 ## Data model
 
@@ -96,8 +115,10 @@ apps/api
   prisma/
     schema.prisma     models, enums and indexes
     migrations/       SQL history, including CHECK constraints Prisma cannot express
-    seed.ts           idempotent global technology catalogue
+    seed.ts           idempotent catalogue: technologies, categories and fingerprint rules
+    fingerprints.ts   idempotent rule upserts, `enabled` preserved on reseed
   test/db/            PostgreSQL integration tests (own script and database)
+  test/fingerprint/   engine unit tests, per-rule fixtures, whole-stack scenarios
   vitest.db.config.ts separate project so unit tests need no infrastructure
 
 apps/api/src
@@ -105,7 +126,8 @@ apps/api/src
   server.ts           buildServer(): plugins + routes, no listening (testable)
   config/env.ts       Zod-validated environment, fails fast and loudly
   plugins/            cross-cutting Fastify plugins: security, error handling
-  services/           database (Prisma), redis (ioredis), dependency probes
+  fingerprint/        pure engine: schema, normalize, matcher, confidence, version, catalogue
+  services/           database (Prisma), redis, dependency probes, rule loading
   routes/             health (liveness/readiness) and the /api/v1 mount point
   lib/                timeouts, error normalization, URL redaction
   types/              Fastify decorator declarations
@@ -122,13 +144,17 @@ apps/web/src
 
 ## Notable decisions
 
-| Decision                                                | Reason                                                                                                                            |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Liveness and readiness are separate endpoints           | Liveness must not fail because a dependency blipped; readiness is where dependency truth belongs                                  |
-| `buildServer()` separate from `listen()`                | Tests use `fastify.inject()` — no ports, no flaky sockets                                                                         |
-| Prisma 7 `prisma-client` generator with explicit output | Prisma 7 emits TypeScript into the repository and requires a driver adapter; implicit `node_modules` generation no longer applies |
-| Design tokens in CSS `@theme` (Tailwind 4)              | One file owns the visual language, so consistency does not depend on discipline                                                   |
-| TypeScript pinned to 5.9.x                              | `typescript-eslint` does not yet support the TypeScript 7 compiler; type-aware linting is worth more than a newer compiler        |
-| Owner XOR and confidence range added as SQL constraints | Prisma cannot express CHECK constraints, and the rules must hold for seeds, scripts and workers, not only API routes              |
-| Database tests are a separate Vitest project            | `npm test` stays infrastructure-free; `npm run test:db` exercises the real migration SQL against `stackscan_test`                 |
-| Seed is upsert-only and contains no scans               | Repeatable in every environment, and no fabricated detection data can ever reach a report                                         |
+| Decision                                                  | Reason                                                                                                                            |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Liveness and readiness are separate endpoints             | Liveness must not fail because a dependency blipped; readiness is where dependency truth belongs                                  |
+| `buildServer()` separate from `listen()`                  | Tests use `fastify.inject()` — no ports, no flaky sockets                                                                         |
+| Prisma 7 `prisma-client` generator with explicit output   | Prisma 7 emits TypeScript into the repository and requires a driver adapter; implicit `node_modules` generation no longer applies |
+| Design tokens in CSS `@theme` (Tailwind 4)                | One file owns the visual language, so consistency does not depend on discipline                                                   |
+| TypeScript pinned to 5.9.x                                | `typescript-eslint` does not yet support the TypeScript 7 compiler; type-aware linting is worth more than a newer compiler        |
+| Owner XOR and confidence range added as SQL constraints   | Prisma cannot express CHECK constraints, and the rules must hold for seeds, scripts and workers, not only API routes              |
+| Database tests are a separate Vitest project              | `npm test` stays infrastructure-free; `npm run test:db` exercises the real migration SQL against `stackscan_test`                 |
+| Seed is upsert-only and contains no scans                 | Repeatable in every environment, and no fabricated detection data can ever reach a report                                         |
+| Engine lives in `apps/api/src/fingerprint`, not a package | Both scanners run in the same process; ESLint enforces the purity boundary that a package boundary would only imply               |
+| Rules are JSONB, validated twice                          | Validation at seed time catches authoring errors; validation at load time means one malformed row cannot break a scan             |
+| Per-rule fixtures are mandatory                           | The test walks the catalogue and fails on a rule without a fixture, so "supported technology" cannot outrun tested detection      |
+| Data stores report no version                             | A client library's version is not the server's; reporting one as the other would fabricate a fact                                 |

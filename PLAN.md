@@ -7,9 +7,9 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | ----- | ------------------------------------------- | ------------------------ |
 | 0     | Planning                                    | Complete (specification) |
 | 1     | Project setup and environment configuration | Complete                 |
-| 2     | Database                                    | **Complete**             |
-| 3     | Fingerprint engine                          | Next                     |
-| 4     | Website scanner                             | Not started              |
+| 2     | Database                                    | Complete                 |
+| 3     | Fingerprint engine                          | **Complete**             |
+| 4     | Website scanner                             | Next                     |
 | 5     | GitHub analyzer                             | Not started              |
 | 6     | Background processing                       | Not started              |
 | 7     | Frontend                                    | Not started              |
@@ -92,3 +92,44 @@ and can be migrated, seeded and tested reproducibly — still no detection logic
 Fingerprint rules and matching (Phase 3), scanners (Phases 4–5), the scheduled 30-day deletion job
 (Phase 6), product pages (Phase 7), authentication and report export (Phase 9), and any migration of
 the `TechnologyCategory` subcategory/category consistency rule into a composite foreign key.
+
+---
+
+## Phase 3 — Fingerprint engine
+
+**Objective:** one pure, shared, rule-based engine that turns normalized observations into
+confidence-scored detections with evidence and honest versions — still without fetching anything.
+
+### Work items
+
+- [x] Shared observation/result contract in `packages/shared/src/detection.ts` (8 mechanisms)
+- [x] Strict Zod discriminated union for rule configuration, validated on seed and on load
+- [x] Pure engine modules: normalization and caps, per-mechanism matchers, weighted scoring,
+      grouping, version extraction and conflict detection
+- [x] Confidence model: HIGH ≥ 70, MEDIUM ≥ 40, LOW ≥ 1; best weight per group; capped at 100
+- [x] Versions only from pinned values; distinct candidates produce `null` + `conflict`, never a guess
+- [x] Rule catalogue: 92 rules covering all 26 seeded technologies, source-tagged `WEBSITE`,
+      `GITHUB` or `BOTH`
+- [x] Idempotent fingerprint seeding wired into `npm run db:seed`; `enabled` preserved on reseed
+- [x] DB rule loader that reports invalid rows instead of failing a scan
+- [x] ESLint boundary: the engine cannot import Fastify, Prisma, Redis, BullMQ or Node I/O
+- [x] Tests: schema, matcher, normalization, versions, confidence, engine, one fixture per rule,
+      ten whole-stack scenarios, and 4 database tests for seeding and loading
+- [x] Documentation: `docs/FINGERPRINTS.md`, architecture boundary, development workflow
+
+### Acceptance criteria
+
+- [x] All 26 technologies have at least one validated rule and one passing fixture.
+- [x] Every catalogue rule has exactly one fixture; the suite fails if one is missing.
+- [x] Empty, plain and generic-class observations produce zero detections.
+- [x] Versions appear only when captured; conflicts are explicit and unresolved.
+- [x] The engine performs no I/O and imports no infrastructure (enforced by lint).
+- [x] `npm run db:seed` twice produces 92 fingerprints and 26 technologies with no duplicates.
+- [x] `npm test` passes with no infrastructure (221 tests); `npm run test:db` passes (14 tests).
+- [x] `npm run typecheck`, `npm run lint` and `npm run format:check` pass.
+
+### Explicitly out of scope in Phase 3
+
+Website fetching and SSRF protection (Phase 4), GitHub API access and rate-limit handling (Phase 5),
+queue workers (Phase 6), product pages and scan reports (Phase 7), authentication and PDF export
+(Phase 9), and precision/recall measurement against a labelled corpus (Phase 10).

@@ -62,6 +62,46 @@ export default tseslint.config(
   },
 
   {
+    // The fingerprint engine is the shared boundary between both scanners
+    // (blueprint §6). Keep it pure: no transport, persistence or network
+    // imports, so it stays testable without infrastructure and cannot grow a
+    // scanner-shaped dependency. Enforced here rather than trusted to review.
+    files: ['apps/api/src/fingerprint/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['fastify', 'fastify/*', '@prisma/*', 'ioredis', 'bullmq', 'undici'],
+              message: 'The fingerprint engine must not depend on transport or persistence.',
+            },
+            {
+              group: ['../generated/*', '../services/*', '../routes/*', '../plugins/*'],
+              message: 'The fingerprint engine must not import API infrastructure.',
+            },
+            {
+              group: [
+                'node:fs',
+                'node:http',
+                'node:https',
+                'node:net',
+                'node:dns',
+                'fs',
+                'http',
+                'https',
+                'net',
+                'dns',
+              ],
+              message: 'The fingerprint engine performs no I/O; scanners do that.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  {
     // Plain JS config files (this one, Vite/Vitest configs if they ever become
     // JS) are not part of a TypeScript project, so type-aware rules are off.
     files: ['**/*.{js,mjs,cjs}'],

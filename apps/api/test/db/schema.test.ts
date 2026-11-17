@@ -2,6 +2,7 @@ import { PrismaPg } from '@prisma/adapter-pg'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { CATEGORIES, TECHNOLOGIES, seed } from '../../prisma/seed.ts'
 import { PrismaClient } from '../../src/generated/prisma/client.ts'
+import { resetDatabase, TEST_CONNECTION_STRING } from './reset.ts'
 
 /**
  * These tests verify the rules that only PostgreSQL can enforce: CHECK
@@ -10,27 +11,12 @@ import { PrismaClient } from '../../src/generated/prisma/client.ts'
  * Run with `npm run test:db`, which creates `stackscan_test` and applies the
  * migrations first. They are excluded from `npm test` on purpose.
  */
-const connectionString =
-  process.env['TEST_DATABASE_URL'] ??
-  'postgresql://stackscan:stackscan@localhost:5432/stackscan_test'
-
-const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
-
-const TABLES = [
-  'Evidence',
-  'Detection',
-  'Fingerprint',
-  'TechnologyCategory',
-  'Subcategory',
-  'Category',
-  'Technology',
-  'Scan',
-  'User',
-] as const
+const prisma = new PrismaClient({
+  adapter: new PrismaPg({ connectionString: TEST_CONNECTION_STRING }),
+})
 
 beforeEach(async () => {
-  const list = TABLES.map((table) => `"${table}"`).join(', ')
-  await prisma.$executeRawUnsafe(`TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`)
+  await resetDatabase(prisma)
 })
 
 afterAll(async () => {

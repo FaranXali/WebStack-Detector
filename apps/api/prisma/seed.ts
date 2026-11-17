@@ -2,14 +2,16 @@ import 'dotenv/config'
 import { pathToFileURL } from 'node:url'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '../src/generated/prisma/client.ts'
+import { FINGERPRINT_RULES } from '../src/fingerprint/catalogue/index.ts'
+import { seedFingerprints } from './fingerprints.ts'
 
 /**
- * Seed data is the global technology catalogue from blueprint §6.
+ * Seed data is the global technology catalogue and its detection rules from
+ * blueprint §6.
  *
- * It contains no scans, detections or fingerprints: fingerprints are detection
- * rules and belong to Phase 3, and demo scans would be fabricated data. Every
- * write here is an upsert, so the seed can be run repeatedly against the same
- * database without duplicating rows.
+ * It contains no scans, detections or demo data: a fabricated scan would be a
+ * lie in a report. Every write here is an upsert, so the seed can be run
+ * repeatedly against the same database without duplicating rows.
  */
 
 interface SeedSubcategory {
@@ -310,6 +312,7 @@ function required<T>(map: Map<string, T>, key: string, kind: string): T {
 export async function seed(prisma: PrismaClient): Promise<void> {
   const categoryIds = new Map<string, string>()
   const subcategoryIds = new Map<string, string>()
+  const technologyIds = new Map<string, string>()
 
   for (const category of CATEGORIES) {
     const record = await prisma.category.upsert({
@@ -364,7 +367,11 @@ export async function seed(prisma: PrismaClient): Promise<void> {
       update: { subcategoryId },
       create: { technologyId: record.id, categoryId, subcategoryId },
     })
+
+    technologyIds.set(technology.slug, record.id)
   }
+
+  await seedFingerprints(prisma, technologyIds)
 }
 
 async function main(): Promise<void> {
@@ -378,7 +385,8 @@ async function main(): Promise<void> {
   try {
     await seed(prisma)
     console.log(
-      `Seed complete: ${TECHNOLOGIES.length} technologies, ${CATEGORIES.length} categories.`,
+      `Seed complete: ${TECHNOLOGIES.length} technologies, ${CATEGORIES.length} categories, ` +
+        `${FINGERPRINT_RULES.length} fingerprints.`,
     )
   } finally {
     await prisma.$disconnect()

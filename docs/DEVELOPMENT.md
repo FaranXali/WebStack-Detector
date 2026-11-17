@@ -42,9 +42,10 @@ npm run dev
 `db:migrate` applies `apps/api/prisma/migrations` to the database in `DATABASE_URL` and regenerates
 the client. The migration is the source of truth: never edit an applied migration, add a new one.
 
-`db:seed` loads the global catalogue (technologies, categories, subcategories). It uses upserts only,
-so running it again updates copy instead of duplicating rows. It deliberately contains no scans,
-detections or fingerprints.
+`db:seed` loads the global catalogue: technologies, categories, subcategories and fingerprint rules.
+It uses upserts only, so running it again updates copy and rule definitions instead of duplicating
+rows. It deliberately contains no scans or detections. Seeding never re-enables a rule an operator
+disabled.
 
 | URL                                | What it is                               |
 | ---------------------------------- | ---------------------------------------- |
@@ -102,7 +103,7 @@ Never commit `apps/api/.env`. `.gitignore` excludes `.env` and every `.env.*` ex
 | `npm run services:down`                        | Stop containers; named volumes keep data             |
 | `npm run db:generate` / `npm run db:validate`  | Prisma client and schema                             |
 | `npm run db:migrate`                           | Create/apply migrations in development               |
-| `npm run db:seed`                              | Load the technology catalogue (idempotent)           |
+| `npm run db:seed`                              | Load technologies, categories and rules (idempotent) |
 | `npm run test:db`                              | Database integration tests (needs PostgreSQL)        |
 | `npm run db:studio --workspace @stackscan/api` | Prisma Studio                                        |
 
@@ -143,6 +144,35 @@ your development data. The default connection is
 `TEST_DATABASE_URL`. The script creates the database if needed and applies migrations with
 `prisma migrate deploy`, then runs Vitest sequentially. See [`DATABASE.md`](DATABASE.md) for the full
 schema.
+
+## Fingerprint engine workflow
+
+The engine is pure: no Prisma, no Fastify, no network, no file system. That is not a convention — an
+ESLint block fails the build if `apps/api/src/fingerprint/**` imports infrastructure. Scanners will
+hand it observations (headers, HTML, manifests, config) and receive detections.
+
+```
+apps/api/src/fingerprint/
+  rule-schema.ts   what a valid rule is (Zod), column/JSONB split, defaults
+  normalize.ts     trimming, de-duplication and size caps before matching
+  matcher.ts       per-mechanism matching and version capture, compiled once
+  confidence.ts    weights, grouping, HIGH/MEDIUM/LOW thresholds
+  version.ts       pinned-version normalization and conflict detection
+  engine.ts        createDetectionEngine(rules).detect(source, observations)
+  catalogue/       92 rules across frontend, CMS/CSS, backend, data, build/runtime
+```
+
+To add a rule:
+
+1. Add a definition to the relevant `catalogue/*.ts` file.
+2. Add one fixture to `apps/api/test/fingerprint/rule-fixtures.ts`, keyed
+   `<technologySlug>/<ruleName>`. The suite fails if it is missing or does not fire.
+3. Run `npm test` — schema, matching, scoring and fixture checks need no services.
+4. Run `npm run db:seed` to upsert the row, then `npm run test:db` to prove the JSONB round trip.
+
+Rule storage is documented in [`FINGERPRINTS.md`](FINGERPRINTS.md): weights, thresholds, the coverage
+matrix and the known weak spots. The rule loader (`services/fingerprint-rules.ts`) returns both valid
+rules and invalid rows; a single malformed row is reported and skipped rather than failing a scan.
 
 ## Install scripts and npm 11
 
@@ -242,10 +272,16 @@ configuration error at boot.
 `npm test` runs two Vitest projects from one root config:
 
 - **`api`** (Node): environment validation, health/readiness contracts, the error envelope, security
-  headers, version drift, and database error translation. Route tests inject fake services through
-  `buildServer({ config, services })` and use `fastify.inject()` — no ports, no real database.
+  headers, version drift, database error translation, and the fingerprint engine. Route tests inject
+  fake services through `buildServer({ config, services })` and use `fastify.inject()` — no ports, no
+  real database.
 - **`web`** (jsdom, Testing Library): the shell landmarks, live dependency rendering, the
   unreachable state, and gateway failures. `fetch` is stubbed per test.
+
+The fingerprint tests have three layers: unit tests per module, one mandatory fixture per catalogue
+rule, and ten whole-stack scenarios that assert the **exact** set of detected technologies — including
+pages that must detect nothing and a deliberately conflicting version. See
+[`FINGERPRINTS.md`](FINGERPRINTS.md#testing).
 
 Readiness is tested against stubbed probe results. Whether real PostgreSQL and Redis are reachable is
 an environment fact, verified by running the stack, not by a unit test.
@@ -262,7 +298,10 @@ PostgreSQL can prove:
 - scan deletion cascading to detections and evidence while preserving the catalogue;
 - fingerprint deletion nulling evidence instead of deleting it;
 - `RESTRICT` when deleting a technology that has detections;
-- running the seed twice producing the same counts.
+- running the seed twice producing the same counts;
+- all 92 fingerprint rows surviving the JSONB round trip, validating, and loading with their
+  technology;
+- a disabled rule staying disabled after a reseed, and a malformed row being reported as invalid.
 
 Test files share one database, so `fileParallelism` is disabled and each test truncates all tables
 first. The tests exercise the migration SQL, not a schema pushed from the Prisma schema, which is why
@@ -271,7 +310,9 @@ they also catch a missing CHECK constraint.
 ## Current limitations
 
 - The API runs through `tsx`; there is no production bundling step yet (Phase 11).
-- The database has a complete schema and catalogue, but no fingerprint rules yet (Phase 3).
+- The fingerprint engine is implemented and tested, but no scanner feeds it yet: nothing fetches a
+  website or a repository (Phases 4–5), and no queue runs it (Phase 6).
+- Invalid rules are reported by the loader but not yet surfaced in an API or UI.
 - 30-day retention is supported by the schema and indexes; the deletion job arrives with scheduled
   work in Phase 6.
 - The web client has one screen and no router (Phase 7 adds product pages).
