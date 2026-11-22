@@ -72,6 +72,10 @@ pass the result across the observation boundary.
 
 Scans are stateless from the API's point of view: the API creates work, workers perform it.
 
+Until Phase 6 exists, `POST /api/v1/preview/website` takes a shorter path: validate, scan, detect,
+respond. Nothing is persisted, so a preview cannot leave a half-written scan behind, and the same
+scanner function is what the worker will call later.
+
 ## Evidence is the boundary
 
 Both scanners emit the same normalized observations (headers, HTML markers, script and CSS sources,
@@ -93,6 +97,27 @@ Confidence is derived from evidence weights, not from the number of matching rul
 evidence from one source must not be counted as independent proof. Rules are stored as JSONB and
 validated on seed and on load; a malformed row is reported and skipped rather than failing a scan.
 Details, weights and the full coverage matrix are in [`FINGERPRINTS.md`](FINGERPRINTS.md).
+
+## Website scanner (Phase 4)
+
+The scanner is split so each security property has one owner:
+
+1. `scanner/website/url-policy.ts` decides whether an address may be contacted. It resolves DNS
+   itself and returns every validated address.
+2. `scanner/website/fetcher.ts` pins those addresses into the connection lookup, follows redirects
+   manually (re-validating each hop), enforces deadlines and byte caps, and normalizes transport
+   failures into `AppError`.
+3. `scanner/website/extractor.ts` is the only module that understands HTML. It converts headers,
+   markup and resolved resource URLs into observations.
+4. `scanner/website/scan.ts` orchestrates document fetch, stylesheet inspection and engine input.
+
+`services/detection.ts` owns the rule cache and the compiled engine. It loads lazily so a database
+outage cannot prevent the API from starting, and reports `503 rules_unavailable` rather than
+returning an empty detection list. The route itself is stateless and deliberately thin: validation,
+rate limiting and a call into the service.
+
+[`SCANNER.md`](SCANNER.md) documents the SSRF threat table, byte and time budgets, evidence mapping
+and the limitations (no JS execution, no crawl, no inline styles).
 
 ## Data model
 
@@ -127,8 +152,9 @@ apps/api/src
   config/env.ts       Zod-validated environment, fails fast and loudly
   plugins/            cross-cutting Fastify plugins: security, error handling
   fingerprint/        pure engine: schema, normalize, matcher, confidence, version, catalogue
-  services/           database (Prisma), redis, dependency probes, rule loading
-  routes/             health (liveness/readiness) and the /api/v1 mount point
+  scanner/website/    URL policy, pinned fetcher, HTML extraction and scan orchestration
+  services/           database (Prisma), redis, rule loading, detection service, probes
+  routes/             health, /api/v1 system and website preview
   lib/                timeouts, error normalization, URL redaction
   types/              Fastify decorator declarations
   generated/prisma    Prisma 7 output, generated, never edited, gitignored
@@ -158,3 +184,6 @@ apps/web/src
 | Rules are JSONB, validated twice                          | Validation at seed time catches authoring errors; validation at load time means one malformed row cannot break a scan             |
 | Per-rule fixtures are mandatory                           | The test walks the catalogue and fails on a rule without a fixture, so "supported technology" cannot outrun tested detection      |
 | Data stores report no version                             | A client library's version is not the server's; reporting one as the other would fabricate a fact                                 |
+| Scanner resolves DNS and pins the address                 | Validating a hostname and then letting the connector resolve it again is the DNS-rebinding window; pinning closes it              |
+| Preview is stateless                                      | Phase 4 has no scan lifecycle yet; persisting a preview would create orphan rows and imply history the product cannot show        |
+| Scanner result includes `warnings` and `resources`        | Coverage is part of the answer: a stylesheet that was skipped must be visible, not silently reduce the evidence                   |

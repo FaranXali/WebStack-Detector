@@ -26,14 +26,15 @@ export function createSecurityPlugin(config: AppConfig): FastifyPluginAsync {
       await app.register(rateLimit, {
         max: config.rateLimit.max,
         timeWindow: config.rateLimit.windowMs,
-        // Keep the same error envelope as the rest of the API.
-        errorResponseBuilder: (request, context) => ({
-          error: {
-            code: 'rate_limited',
-            message: `Rate limit exceeded. Retry in ${Math.ceil(context.ttl / 1000)}s.`,
-            requestId: request.id,
-          },
-        }),
+        // The plugin throws whatever this returns, so it must be an Error with a
+        // status code. The error handler then adds the standard API envelope.
+        errorResponseBuilder: (_request, context) => {
+          const error = new Error(
+            `Rate limit exceeded. Retry in ${Math.ceil(context.ttl / 1000)}s.`,
+          )
+          Object.assign(error, { statusCode: context.statusCode })
+          return error
+        },
       })
     },
     { name: 'stackscan-security' },

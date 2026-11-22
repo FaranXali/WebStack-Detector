@@ -36,6 +36,7 @@ const failed = (detail: string, error: string): ProbeResult => ({
 function database(result: ProbeResult): DatabaseService {
   return {
     probe: () => Promise.resolve(result),
+    loadFingerprintRules: () => Promise.resolve({ rules: [], invalid: [] }),
     close: () => Promise.resolve(),
   }
 }

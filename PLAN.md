@@ -8,9 +8,9 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | 0     | Planning                                    | Complete (specification) |
 | 1     | Project setup and environment configuration | Complete                 |
 | 2     | Database                                    | Complete                 |
-| 3     | Fingerprint engine                          | **Complete**             |
-| 4     | Website scanner                             | Next                     |
-| 5     | GitHub analyzer                             | Not started              |
+| 3     | Fingerprint engine                          | Complete                 |
+| 4     | Website scanner                             | **Complete**             |
+| 5     | GitHub analyzer                             | Next                     |
 | 6     | Background processing                       | Not started              |
 | 7     | Frontend                                    | Not started              |
 | 8     | Chrome extension                            | Not started              |
@@ -133,3 +133,52 @@ confidence-scored detections with evidence and honest versions — still without
 Website fetching and SSRF protection (Phase 4), GitHub API access and rate-limit handling (Phase 5),
 queue workers (Phase 6), product pages and scan reports (Phase 7), authentication and PDF export
 (Phase 9), and precision/recall measurement against a labelled corpus (Phase 10).
+
+---
+
+## Phase 4 - Website scanner
+
+**Objective:** a single-page, SSRF-safe scanner that extracts normalized evidence and runs it through
+the Phase 3 engine, without crawling, queueing or persisting anything.
+
+### Work items
+
+- [x] URL policy: http(s) only, no credentials, ports 80/443, IPv4/IPv6 blocklists, all DNS answers
+      checked, hostname normalization, IPv4-mapped IPv6 handling
+- [x] Safe fetcher: validation-pinned undici lookup, manual redirects with re-validation, HTTPS
+      downgrade refusal, per-request (8 s) and total (20 s) deadlines, streamed byte caps
+      (1 MB document, 500 KB CSS), content-type allowlist, descriptive User-Agent
+- [x] Observation extraction: headers, raw HTML, resolved `<script src>`, `<link rel=stylesheet>`,
+      `<base href>`, deduplication, `set-cookie` excluded
+- [x] Stylesheet inspection: at most 10 bodies fetched so content rules can match; failures become
+      warnings while the asset reference remains evidence
+- [x] Engine integration: rule loading from PostgreSQL, cached compiled engine, explicit
+      `503 rules_unavailable` when the catalogue is empty or unreadable
+- [x] `POST /api/v1/preview/website`: Zod-validated body, per-route rate limit, synchronous,
+      stateless response
+- [x] Tests: URL policy, fetcher (including a real loopback server for the pinned transport),
+      extractor, end-to-end fixture scan, detection service caching, route validation and limits
+- [x] Documentation: `docs/SCANNER.md`, architecture boundary, README and development workflow
+- [x] Fixed the rate-limit error builder to throw an `Error` with `statusCode`, so throttled requests
+      return the standard envelope instead of a 500
+
+### Acceptance criteria
+
+- [x] `POST /api/v1/preview/website` returns detections and evidence for a real public page.
+- [x] A fixture page with Next.js and Tailwind evidence detects both; a plain page detects nothing.
+- [x] Loopback, link-local metadata, private ranges, mixed DNS answers, disallowed ports and
+      HTTPS-to-HTTP redirects are rejected.
+- [x] Redirects are re-validated hop by hop; the validated address is pinned for the connection.
+- [x] Oversized documents and stylesheets are refused; stylesheet failures do not fail the scan.
+- [x] Nothing is written to the database; repeated scans leave row counts unchanged.
+- [x] `npm test` passes with no infrastructure (278 tests); `npm run test:db` passes (14 tests).
+- [x] `npm run typecheck`, `npm run lint` and `npm run format:check` pass.
+- [x] Manual verification: `example.com` returned an empty detection list, `nextjs.org` reported
+      Next.js and Tailwind CSS, and blocked targets returned `blocked_target`.
+
+### Explicitly out of scope in Phase 4
+
+JS execution / headless browsers, full-site crawling, persistence of scans or detections, queue
+workers and polling (Phase 6), authentication (Phase 9), GitHub analysis (Phase 5), and labelled
+corpus accuracy measurement (Phase 10). Inline `<style>` blocks cannot be represented as a
+`CSS_SOURCE` observation without inventing a URL, so they are not inspected.

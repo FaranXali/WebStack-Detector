@@ -4,8 +4,10 @@ import type { AppConfig } from './config/env'
 import { errorHandlerPlugin } from './plugins/error-handler'
 import { createSecurityPlugin } from './plugins/security'
 import { healthRoutes } from './routes/health'
+import { previewRoutes } from './routes/preview'
 import { systemRoutes } from './routes/system'
 import { createDatabaseService, type DatabaseService } from './services/database'
+import { createDetectionService, type DetectionService } from './services/detection'
 import { createRedisService, type RedisService } from './services/redis'
 
 export interface BuildServerOptions {
@@ -17,6 +19,7 @@ export interface BuildServerOptions {
   services?: {
     database?: DatabaseService
     redis?: RedisService
+    detection?: DetectionService
   }
   startedAt?: Date
 }
@@ -59,6 +62,13 @@ export async function buildServer({
   app.decorate('startedAt', startedAt.toISOString())
   app.decorate('database', services?.database ?? createDatabaseService(config.databaseUrl))
   app.decorate('redis', services?.redis ?? createRedisService(config.redisUrl))
+  app.decorate(
+    'detection',
+    services?.detection ??
+      // Lazy loader: the engine is built on the first scan, so a cold database
+      // delays one request instead of preventing the API from starting.
+      createDetectionService(() => app.database.loadFingerprintRules()),
+  )
 
   app.addHook('onClose', async () => {
     // Close both even if one fails, then let Fastify surface the outcome.
@@ -69,6 +79,7 @@ export async function buildServer({
   await app.register(errorHandlerPlugin)
   await app.register(healthRoutes)
   await app.register(systemRoutes, { prefix: API_PREFIX })
+  await app.register(previewRoutes, { prefix: API_PREFIX })
 
   return app
 }

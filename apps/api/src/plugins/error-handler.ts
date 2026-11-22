@@ -1,6 +1,7 @@
 import type { ApiErrorBody } from '@stackscan/shared'
 import fp from 'fastify-plugin'
 import type { FastifyError, FastifyPluginCallback } from 'fastify'
+import { AppError } from '../lib/errors'
 
 const ERROR_CODES: Record<number, string> = {
   400: 'bad_request',
@@ -26,7 +27,12 @@ const plugin: FastifyPluginCallback = (app, _options, done) => {
   })
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    const statusCode = error.statusCode && error.statusCode >= 400 ? error.statusCode : 500
+    const appError = error instanceof AppError ? error : null
+    const statusCode = appError
+      ? appError.statusCode
+      : error.statusCode && error.statusCode >= 400
+        ? error.statusCode
+        : 500
 
     if (statusCode >= 500) {
       request.log.error({ err: error }, 'request failed')
@@ -34,12 +40,16 @@ const plugin: FastifyPluginCallback = (app, _options, done) => {
       request.log.warn({ err: error, statusCode }, 'request rejected')
     }
 
+    // Domain errors are authored for the client; framework and driver messages
+    // are not, so those are still withheld in production.
     const message =
-      statusCode >= 500 && app.config.isProduction ? 'Internal server error' : error.message
+      statusCode >= 500 && app.config.isProduction && appError === null
+        ? 'Internal server error'
+        : error.message
 
     const body: ApiErrorBody = {
       error: {
-        code: ERROR_CODES[statusCode] ?? 'error',
+        code: appError?.code ?? ERROR_CODES[statusCode] ?? 'error',
         message,
         requestId: request.id,
       },

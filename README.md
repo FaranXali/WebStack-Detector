@@ -10,7 +10,7 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 3 complete — fingerprint engine.** There is no scanning functionality yet. Current
+**Phase 4 complete - website scanner.** The detection engine is now fed by a real scanner. Current
 capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
@@ -21,12 +21,15 @@ capabilities:
 - Idempotent seed with 26 technologies, 9 categories, 11 subcategories and 92 detection rules.
 - A pure, shared fingerprint engine over eight evidence mechanisms: 92 rules, weighted confidence,
   grouped evidence, explicit version conflicts and per-rule accuracy fixtures.
+- An SSRF-safe website scanner: URL policy, pinned DNS, manual redirects, timeouts, byte caps,
+  header/HTML/resource extraction and stylesheet inspection, exposed as a stateless preview endpoint.
 - Database integration tests against a separate `stackscan_test` database.
 - Local PostgreSQL and Redis via Docker Compose.
 - A design-token layer and one real screen: the System status page.
 
-See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.md) for the schema
-and [`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) for the detection model and rule coverage.
+See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.md) for the schema,
+[`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) for the detection model and
+[`docs/SCANNER.md`](docs/SCANNER.md) for the scanner's security model and limits.
 
 ## Requirements
 
@@ -60,6 +63,13 @@ npm run dev
 - API: http://localhost:3000
 - Health: http://localhost:3000/health · Readiness: http://localhost:3000/health/ready
 
+Scan a public page (nothing is persisted):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/preview/website `
+  -ContentType 'application/json' -Body '{"url":"https://example.com"}'
+```
+
 ## Scripts
 
 | Command                                 | Purpose                              |
@@ -90,8 +100,9 @@ docs              Blueprint, architecture, development notes
 - [`docs/PROJECT_BLUEPRINT.md`](docs/PROJECT_BLUEPRINT.md) — product and system specification
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module boundaries and dependency rules
 - [`docs/DATABASE.md`](docs/DATABASE.md) — schema, constraints, migrations, seed and database tests
-- [`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) — evidence model, scoring, versions, rule coverage
-- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — environment variables, commands, troubleshooting
+- [`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) - evidence model, scoring, versions, rule coverage
+- [`docs/SCANNER.md`](docs/SCANNER.md) - website scanner endpoint, SSRF model, limits, evidence mapping
+- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) - environment variables, commands, troubleshooting
 
 ## Scope
 

@@ -36,7 +36,7 @@ export function Rail() {
 
       <div className="border-line mt-auto border-t px-5 py-4">
         <p className="text-ink-faint text-[10px] font-medium tracking-[0.14em] uppercase">Build</p>
-        <p className="text-ink-muted mt-1.5 font-mono text-[11px]">phase 3 · detection</p>
+        <p className="text-ink-muted mt-1.5 font-mono text-[11px]">phase 4 · scanner</p>
         <p className="text-ink-faint mt-1 font-mono text-[11px]">local environment</p>
       </div>
     </aside>

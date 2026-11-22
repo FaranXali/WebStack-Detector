@@ -148,8 +148,8 @@ schema.
 ## Fingerprint engine workflow
 
 The engine is pure: no Prisma, no Fastify, no network, no file system. That is not a convention — an
-ESLint block fails the build if `apps/api/src/fingerprint/**` imports infrastructure. Scanners will
-hand it observations (headers, HTML, manifests, config) and receive detections.
+ESLint block fails the build if `apps/api/src/fingerprint/**` imports infrastructure. Scanners hand
+it observations (headers, HTML, manifests, config) and receive detections.
 
 ```
 apps/api/src/fingerprint/
@@ -173,6 +173,39 @@ To add a rule:
 Rule storage is documented in [`FINGERPRINTS.md`](FINGERPRINTS.md): weights, thresholds, the coverage
 matrix and the known weak spots. The rule loader (`services/fingerprint-rules.ts`) returns both valid
 rules and invalid rows; a single malformed row is reported and skipped rather than failing a scan.
+
+## Website scanner workflow
+
+```
+apps/api/src/scanner/website/
+  url-policy.ts   scheme/port/credential checks, DNS resolution, IPv4+IPv6 blocklists
+  fetcher.ts      pinned undici transport, manual redirects, deadlines, byte caps
+  extractor.ts    headers, raw HTML, script/stylesheet URLs -> observations
+  scan.ts         fetch document, inspect <=10 stylesheets, call the engine
+```
+
+Try it against a public page while the API is running (nothing is stored):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/preview/website `
+  -ContentType 'application/json' -Body '{"url":"https://example.com"}'
+```
+
+To change scanner behaviour:
+
+1. **Limits** live in `DEFAULT_LIMITS` in `fetcher.ts` (timeouts, byte caps, redirect and stylesheet
+   counts). They are constants, not environment variables, so a deployment cannot accidentally
+   disable a security budget.
+2. **Address policy** lives in `url-policy.ts`. Add ranges there, not in the fetcher, and add a test
+   in `test/scanner/url-policy.test.ts`.
+3. **Extraction** lives in `extractor.ts`. If you add a resource type, keep the observation shape
+   from `packages/shared/src/detection.ts` and cap the count.
+4. `allowPrivateAddresses` is a test-only option for the local fixture server. Do not connect it to
+   configuration; the safety of the endpoint depends on it being unreachable in production.
+
+`npm test` covers the scanner with an injected transport plus one real loopback HTTP server, so no
+public network access is required. Live-site behaviour is a manual check, not a test: what a site
+serves today is not a stable contract.
 
 ## Install scripts and npm 11
 
@@ -272,9 +305,9 @@ configuration error at boot.
 `npm test` runs two Vitest projects from one root config:
 
 - **`api`** (Node): environment validation, health/readiness contracts, the error envelope, security
-  headers, version drift, database error translation, and the fingerprint engine. Route tests inject
-  fake services through `buildServer({ config, services })` and use `fastify.inject()` — no ports, no
-  real database.
+  headers, version drift, database error translation, the fingerprint engine, and the website
+  scanner (URL policy, fetcher, extractor, scan). Route tests inject fake services through
+  `buildServer({ config, services })` and use `fastify.inject()` — no ports, no real database.
 - **`web`** (jsdom, Testing Library): the shell landmarks, live dependency rendering, the
   unreachable state, and gateway failures. `fetch` is stubbed per test.
 
@@ -310,8 +343,10 @@ they also catch a missing CHECK constraint.
 ## Current limitations
 
 - The API runs through `tsx`; there is no production bundling step yet (Phase 11).
-- The fingerprint engine is implemented and tested, but no scanner feeds it yet: nothing fetches a
-  website or a repository (Phases 4–5), and no queue runs it (Phase 6).
+- The website scanner fetches one page and does not execute JavaScript: `JS_GLOBAL` website rules
+  cannot fire, and other pages or client-side routes are not inspected (see
+  [`SCANNER.md`](SCANNER.md#known-limitations)).
+- The GitHub analyzer (Phase 5) is not implemented, so `GITHUB` rules have no scanner yet.
 - Invalid rules are reported by the loader but not yet surfaced in an API or UI.
 - 30-day retention is supported by the schema and indexes; the deletion job arrives with scheduled
   work in Phase 6.

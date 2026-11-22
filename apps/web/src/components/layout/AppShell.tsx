@@ -24,7 +24,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <StackMark className="text-accent size-4" />
             <span className="text-ink text-[13px] font-medium tracking-[-0.01em]">StackScan</span>
           </div>
-          <span className="text-2xs text-ink-faint font-mono">phase 3 · detection</span>
+          <span className="text-2xs text-ink-faint font-mono">phase 4 · scanner</span>
         </div>
 
         <main

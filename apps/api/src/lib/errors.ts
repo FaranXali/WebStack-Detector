@@ -28,3 +28,22 @@ export function toErrorMessage(error: unknown): string {
   if (normalized.length <= MAX_ERROR_LENGTH) return normalized
   return `${normalized.slice(0, MAX_ERROR_LENGTH - 1)}…`
 }
+
+/**
+ * An error whose code and message are safe to return to the client.
+ *
+ * Generic failures stay behind the error handler's 5xx message suppression;
+ * domain errors such as "this URL resolves to a private address" are specific,
+ * actionable and contain nothing internal.
+ */
+export class AppError extends Error {
+  readonly code: string
+  readonly statusCode: number
+
+  constructor(code: string, message: string, statusCode: number) {
+    super(message)
+    this.name = 'AppError'
+    this.code = code
+    this.statusCode = statusCode
+  }
+}

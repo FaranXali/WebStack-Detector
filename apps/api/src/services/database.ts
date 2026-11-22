@@ -5,6 +5,7 @@ import { PrismaClient } from '../generated/prisma/client.ts'
 import { elapsedMs, withTimeout } from '../lib/async'
 import { toErrorMessage } from '../lib/errors'
 import { formatEndpoint } from '../lib/urls'
+import { loadFingerprintRules, type FingerprintRuleLoad } from './fingerprint-rules'
 
 const PROBE_TIMEOUT_MS = 2000
 
@@ -43,8 +44,12 @@ const errorCodeSchema = z.object({ code: z.string() })
 
 export interface DatabaseService {
   probe(): Promise<ProbeResult>
+  /** Enabled fingerprint rules, validated. Used to build the detection engine. */
+  loadFingerprintRules(): Promise<FingerprintRuleLoad>
   close(): Promise<void>
 }
+
+const RULES_LOAD_TIMEOUT_MS = 5_000
 
 function readDriverAdapterCause(
   error: unknown,
@@ -107,6 +112,12 @@ export function createDatabaseService(connectionString: string): DatabaseService
           error: describeDatabaseError(error, endpoint),
         }
       }
+    },
+
+    async loadFingerprintRules(): Promise<FingerprintRuleLoad> {
+      // A scan must not hang on a stalled database: the API waits, then fails
+      // with a clear 503 instead of holding the request open indefinitely.
+      return withTimeout(loadFingerprintRules(client), RULES_LOAD_TIMEOUT_MS, 'rule loading')
     },
 
     async close(): Promise<void> {
