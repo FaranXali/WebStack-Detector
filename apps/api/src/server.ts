@@ -67,7 +67,9 @@ export async function buildServer({
     services?.detection ??
       // Lazy loader: the engine is built on the first scan, so a cold database
       // delays one request instead of preventing the API from starting.
-      createDetectionService(() => app.database.loadFingerprintRules()),
+      createDetectionService(() => app.database.loadFingerprintRules(), {
+        githubScanner: { token: config.githubToken },
+      }),
   )
 
   app.addHook('onClose', async () => {

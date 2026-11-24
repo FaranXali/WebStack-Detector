@@ -1,4 +1,4 @@
-import type { WebsiteScanResult } from '@stackscan/shared'
+import type { GitHubScanResult, WebsiteScanResult } from '@stackscan/shared'
 import type { FastifyInstance } from 'fastify'
 import { afterEach, describe, expect, it } from 'vitest'
 import { loadConfig, type AppConfig } from '../src/config/env'
@@ -42,11 +42,30 @@ function scanResult(requestedUrl: string): WebsiteScanResult {
   }
 }
 
+function githubResult(requestedUrl: string): GitHubScanResult {
+  return {
+    target: {
+      requestedUrl,
+      repositoryUrl: requestedUrl,
+      owner: 'vercel',
+      repo: 'next.js',
+      defaultBranch: 'canary',
+      language: 'TypeScript',
+    },
+    detections: [],
+    resources: { analyzedFiles: ['package.json'], skippedFiles: 0, treeTruncated: false },
+    warnings: [],
+    durationMs: 4,
+  }
+}
+
 function detectionService(
   scanWebsite: DetectionService['scanWebsite'] = (url) => Promise.resolve(scanResult(url)),
+  scanGitHub: DetectionService['scanGitHub'] = (url) => Promise.resolve(githubResult(url)),
 ): DetectionService {
   return {
     scanWebsite,
+    scanGitHub,
     detect: () => Promise.resolve([]),
   }
 }
@@ -186,5 +205,87 @@ describe('POST /api/v1/preview/website', () => {
 
     expect(limited.statusCode).toBe(429)
     expect(limited.json()).toMatchObject({ error: { code: 'rate_limited' } })
+  })
+})
+
+describe('POST /api/v1/preview/github', () => {
+  it('analyzes the requested repository and returns a preview', async () => {
+    const app = await start()
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/preview/github',
+      payload: { url: 'https://github.com/vercel/next.js' },
+    })
+
+    expect(response.statusCode).toBe(200)
+    const body = response.json<GitHubScanResult>()
+    expect(body.target.owner).toBe('vercel')
+    expect(body.target.repo).toBe('next.js')
+    expect(body.resources.analyzedFiles).toEqual(['package.json'])
+  })
+
+  it('rejects a body without a url and unknown fields', async () => {
+    const app = await start()
+
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/api/v1/preview/github',
+      payload: {},
+    })
+    const extra = await app.inject({
+      method: 'POST',
+      url: '/api/v1/preview/github',
+      payload: { url: 'https://github.com/vercel/next.js', branch: 'main' },
+    })
+
+    expect(missing.statusCode).toBe(400)
+    expect(missing.json()).toMatchObject({ error: { code: 'invalid_request' } })
+    expect(extra.statusCode).toBe(400)
+    expect(extra.json()).toMatchObject({ error: { code: 'invalid_request' } })
+  })
+
+  it('surfaces analyzer errors with their own code', async () => {
+    const app = await start(
+      detectionService(undefined, () =>
+        Promise.reject(
+          new AppError(
+            'repo_private',
+            'Private repositories are not supported. Make the repository public to analyze it.',
+            400,
+          ),
+        ),
+      ),
+    )
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/preview/github',
+      payload: { url: 'https://github.com/owner/private-repo' },
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toMatchObject({ error: { code: 'repo_private' } })
+  })
+
+  it('applies the stricter per-route rate limit', async () => {
+    const app = await start()
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/preview/github',
+        payload: { url: 'https://github.com/vercel/next.js' },
+      })
+      expect(response.statusCode).toBe(200)
+    }
+
+    const limited = await app.inject({
+      method: 'POST',
+      url: '/api/v1/preview/github',
+      payload: { url: 'https://github.com/vercel/next.js' },
+    })
+
+    expect(limited.statusCode).toBe(429)
   })
 })

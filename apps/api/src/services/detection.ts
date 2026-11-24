@@ -1,4 +1,5 @@
 import type {
+  GitHubScanResult,
   Observation,
   ScanSource,
   TechnologyDetection,
@@ -7,6 +8,7 @@ import type {
 import { createDetectionEngine, type DetectionEngine } from '../fingerprint/engine'
 import type { FingerprintRule } from '../fingerprint/rule-schema'
 import { AppError, toErrorMessage } from '../lib/errors'
+import { scanGitHub, type GitHubScanOptions } from '../scanner/github/scan'
 import type { ScanWebsiteOptions } from '../scanner/website/scan'
 import { scanWebsite } from '../scanner/website/scan'
 
@@ -22,6 +24,8 @@ import { scanWebsite } from '../scanner/website/scan'
 export interface DetectionService {
   /** Scans one page and returns detections, evidence and coverage metadata. */
   scanWebsite(rawUrl: string, options?: ScanWebsiteOptions): Promise<WebsiteScanResult>
+  /** Analyzes a public GitHub repository without cloning it. */
+  scanGitHub(rawUrl: string, options?: GitHubScanOptions): Promise<GitHubScanResult>
   /** Feeds pre-normalized observations through the shared engine. */
   detect(source: ScanSource, observations: readonly Observation[]): Promise<TechnologyDetection[]>
 }
@@ -31,6 +35,8 @@ export interface DetectionServiceOptions {
   ruleTtlMs?: number
   /** Scanner overrides; production uses the defaults from `fetcher.ts`. */
   scanner?: ScanWebsiteOptions
+  /** GitHub analyzer overrides, including the deployment's token. */
+  githubScanner?: GitHubScanOptions
   /** Injectable clock, so cache expiry can be tested without waiting. */
   now?: () => number
 }
@@ -92,6 +98,11 @@ export function createDetectionService(
     async scanWebsite(rawUrl, scanOptions) {
       const engine = await getEngine()
       return scanWebsite(rawUrl, engine, { ...options.scanner, ...scanOptions })
+    },
+
+    async scanGitHub(rawUrl, scanOptions) {
+      const engine = await getEngine()
+      return scanGitHub(rawUrl, engine, { ...options.githubScanner, ...scanOptions })
     },
 
     async detect(source, observations) {

@@ -35,6 +35,15 @@ describe('loadConfig', () => {
     expect(config.port).toBe(3000)
     expect(config.logLevel).toBe('info')
     expect(config.corsOrigins).toEqual(['http://localhost:5173'])
+    expect(config.githubToken).toBeNull()
+  })
+
+  it('reads an optional GitHub token and treats an empty value as unset', () => {
+    expect(loadConfig({ ...validEnv, GITHUB_TOKEN: '  ghp_example  ' }).githubToken).toBe(
+      'ghp_example',
+    )
+    expect(loadConfig({ ...validEnv, GITHUB_TOKEN: '   ' }).githubToken).toBeNull()
+    expect(loadConfig(validEnv).githubToken).toBeNull()
   })
 
   it('reports every missing required variable at once', () => {

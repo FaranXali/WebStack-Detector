@@ -19,6 +19,8 @@ export interface AppConfig {
   redisUrl: string
   corsOrigins: string[]
   logLevel: LogLevel
+  /** Optional GitHub token for a higher API rate limit; null when unset. */
+  githubToken: string | null
   rateLimit: {
     windowMs: number
     max: number
@@ -50,6 +52,15 @@ const envSchema = z.object({
     .refine((value) => hasProtocol(value, REDIS_PROTOCOLS), 'must be a redis:// or rediss:// URL'),
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
+  // Optional, and never echoed: absence simply means the anonymous 60/hour
+  // GitHub limit applies. An empty value is treated as unset.
+  GITHUB_TOKEN: z
+    .string()
+    .optional()
+    .transform((value) => {
+      const trimmed = value?.trim() ?? ''
+      return trimmed.length > 0 ? trimmed : null
+    }),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
 })
@@ -94,6 +105,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       .map((origin) => origin.trim())
       .filter((origin) => origin.length > 0),
     logLevel: env.LOG_LEVEL,
+    githubToken: env.GITHUB_TOKEN,
     rateLimit: {
       windowMs: env.RATE_LIMIT_WINDOW_MS,
       max: env.RATE_LIMIT_MAX,

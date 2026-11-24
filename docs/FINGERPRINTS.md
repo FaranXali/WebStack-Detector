@@ -10,7 +10,7 @@ touch the database.
 
 ## Why the engine is an isolated module
 
-Both future scanners (website in Phase 4, GitHub in Phase 5) must share one rule set. The way to
+Both implemented scanners (website in Phase 4, GitHub in Phase 5) share one rule set. The way to
 guarantee that is not a convention but a dependency rule:
 
 ```

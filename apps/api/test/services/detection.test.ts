@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { GitHubTransport } from '../../src/scanner/github/client'
 import { createDetectionService } from '../../src/services/detection'
 import { catalogueRules } from '../fingerprint/test-catalogue'
 
@@ -68,5 +69,35 @@ describe('createDetectionService', () => {
     await Promise.all([service.detect('WEBSITE', []), service.detect('WEBSITE', [])])
 
     expect(loads).toBe(1)
+  })
+
+  it('analyzes GitHub repositories with the configured scanner options', async () => {
+    const transport: GitHubTransport = (request) => {
+      if (request.path === '/repos/owner/repo') {
+        return Promise.resolve({
+          status: 200,
+          headers: {},
+          body: {
+            full_name: 'owner/repo',
+            default_branch: 'main',
+            language: null,
+            private: true,
+            archived: false,
+          },
+        })
+      }
+
+      return Promise.resolve({ status: 404, headers: {}, body: null })
+    }
+
+    const service = createDetectionService(
+      () => Promise.resolve({ rules: catalogueRules(), invalid: [] }),
+      { githubScanner: { transport } },
+    )
+
+    await expect(service.scanGitHub('https://github.com/owner/repo')).rejects.toMatchObject({
+      code: 'repo_private',
+      statusCode: 400,
+    })
   })
 })

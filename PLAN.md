@@ -9,9 +9,9 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | 1     | Project setup and environment configuration | Complete                 |
 | 2     | Database                                    | Complete                 |
 | 3     | Fingerprint engine                          | Complete                 |
-| 4     | Website scanner                             | **Complete**             |
-| 5     | GitHub analyzer                             | Next                     |
-| 6     | Background processing                       | Not started              |
+| 4     | Website scanner                             | Complete                 |
+| 5     | GitHub analyzer                             | **Complete**             |
+| 6     | Background processing                       | Next                     |
 | 7     | Frontend                                    | Not started              |
 | 8     | Chrome extension                            | Not started              |
 | 9     | Authentication and reports                  | Not started              |
@@ -182,3 +182,58 @@ JS execution / headless browsers, full-site crawling, persistence of scans or de
 workers and polling (Phase 6), authentication (Phase 9), GitHub analysis (Phase 5), and labelled
 corpus accuracy measurement (Phase 10). Inline `<style>` blocks cannot be represented as a
 `CSS_SOURCE` observation without inventing a URL, so they are not inspected.
+
+---
+
+## Phase 5 - GitHub analyzer
+
+**Objective:** analyze a public GitHub repository without cloning it, turn its manifests, configuration
+and source files into the same normalized observations, and run them through the Phase 3 engine.
+
+### Work items
+
+- [x] Repository URL parser: HTTPS `github.com` roots only, optional `www`/`.git`/query/fragment,
+      reserved-name and owner/repo validation, branch and file links rejected with a hint
+- [x] GitHub REST client: fixed `api.github.com` origin, API version and User-Agent headers, optional
+      bearer token, one same-host redirect, per-request timeout and streamed response cap, Zod
+      validation of every payload, explicit error mapping
+- [x] File selection: manifests first, then configuration, then entry-point source; exclusions for
+      vendored/build/test/lock/binary files; caps of 40 files, 10 manifests, 15 configs, 20 source
+      files, 256 KB per file and 2 MB combined
+- [x] Extraction: `package.json`, `composer.json`, `requirements.txt`, `pyproject.toml`, `Pipfile`,
+      `pom.xml`, Gradle; path-only configuration; compose line evidence; JS/TS/Python/Java/Kotlin/PHP
+      imports; deduplication and observation caps
+- [x] Secret handling: only allowlisted `.env` keys are read; credentials, query strings and fragments
+      are stripped from connection URLs; compose lines containing secrets or URLs are dropped
+- [x] Orchestration: metadata, private-repository rejection, recursive tree, four concurrent file
+      downloads, 30 s total deadline, ordered results, partial-coverage warnings and a 10-warning bound
+- [x] Engine integration: `scanGitHub` on the cached detection service; `GITHUB_TOKEN` wired from
+      validated configuration; token never logged or placed in a URL
+- [x] `POST /api/v1/preview/github`: strict body validation, per-route rate limit, synchronous and
+      stateless response
+- [x] Tests: URL parsing, transport, client, selection, every parser, `.env` redaction, end-to-end
+      fixture repository, private/rate-limit/deadline paths, route validation and limits
+- [x] Documentation: `docs/GITHUB.md`, architecture boundary, README and development workflow
+
+### Acceptance criteria
+
+- [x] A fixture repository with Next.js, React, Tailwind CSS, Node and PostgreSQL evidence detects
+      exactly those five technologies; a README-only repository detects nothing.
+- [x] `.env` credentials never appear in the serialized scan result; compose secret lines are dropped.
+- [x] Private repositories, invalid URLs, missing repositories, rate limits and authentication
+      failures return their documented error codes.
+- [x] Same-host redirects are followed; off-host redirects, oversized files and truncated trees are
+      handled without inventing detections.
+- [x] Nothing is cloned, executed or written to disk; nothing is persisted.
+- [x] `npm test` passes with no infrastructure (367 tests); `npm run test:db` passes (14 tests).
+- [x] `npm run typecheck`, `npm run lint` and `npm run format:check` pass.
+- [x] Manual verification: `POST /api/v1/preview/github` analyzed
+      `https://github.com/vercel/nextjs-subscription-payments` with anonymous GitHub access in 3.0 s:
+      24 files analyzed, Tailwind CSS (HIGH), Next.js 14.2.3 and React detected, and 3 warnings
+      (no token, archived repository, 35 files skipped by the source-file budget).
+
+### Explicitly out of scope in Phase 5
+
+Private repositories, cloning, ZIP uploads, code execution, lockfile parsing, full source indexing,
+persisting scans or detections (Phase 6), report pages (Phase 7), authentication (Phase 9), and
+precision/recall measurement against a labelled corpus (Phase 10).

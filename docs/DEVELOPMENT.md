@@ -65,15 +65,16 @@ current working directory. A `.env` at the repository root will not be picked up
 
 `.env.example` documents every variable. The important ones:
 
-| Variable                                  | Required | Default                 | Notes                                       |
-| ----------------------------------------- | -------- | ----------------------- | ------------------------------------------- |
-| `DATABASE_URL`                            | yes      | —                       | Must be `postgresql://` or `postgres://`    |
-| `REDIS_URL`                               | yes      | —                       | Must be `redis://` or `rediss://`           |
-| `NODE_ENV`                                | no       | `development`           | `development`, `test` or `production`       |
-| `API_HOST` / `API_PORT`                   | no       | `0.0.0.0` / `3000`      |                                             |
-| `CORS_ORIGINS`                            | no       | `http://localhost:5173` | Comma-separated exact origins, no wildcards |
-| `LOG_LEVEL`                               | no       | `info`                  | `fatal` … `trace`                           |
-| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no       | `60000` / `120`         | Per client IP, all routes                   |
+| Variable                                  | Required | Default                 | Notes                                                                                               |
+| ----------------------------------------- | -------- | ----------------------- | --------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                            | yes      | —                       | Must be `postgresql://` or `postgres://`                                                            |
+| `REDIS_URL`                               | yes      | —                       | Must be `redis://` or `rediss://`                                                                   |
+| `NODE_ENV`                                | no       | `development`           | `development`, `test` or `production`                                                               |
+| `API_HOST` / `API_PORT`                   | no       | `0.0.0.0` / `3000`      |                                                                                                     |
+| `CORS_ORIGINS`                            | no       | `http://localhost:5173` | Comma-separated exact origins, no wildcards                                                         |
+| `LOG_LEVEL`                               | no       | `info`                  | `fatal` … `trace`                                                                                   |
+| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no       | `60000` / `120`         | Per client IP, all routes                                                                           |
+| `GITHUB_TOKEN`                            | no       | —                       | Public read-only token for the GitHub analyzer; raises the API limit from 60 to 5,000 requests/hour |
 
 Validation happens once at boot. An invalid or missing value makes the process exit with a list of
 every problem, rather than failing later inside a driver:
@@ -207,6 +208,43 @@ To change scanner behaviour:
 public network access is required. Live-site behaviour is a manual check, not a test: what a site
 serves today is not a stable contract.
 
+## GitHub analyzer workflow
+
+```
+apps/api/src/scanner/github/
+  repository.ts   repository-root URL validation (github.com only)
+  client.ts       fixed api.github.com transport, redirects, caps, Zod payloads, error mapping
+  files.ts        recursive-tree selection: manifests, config, source; exclusions and budgets
+  extract.ts      manifest/config/compose/import parsers and .env redaction
+  scan.ts         metadata, private check, tree, four workers, deadline, warnings
+```
+
+Try it against a public repository while the API is running (nothing is stored):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/preview/github `
+  -ContentType 'application/json' -Body '{"url":"https://github.com/vercel/next.js"}'
+```
+
+`GITHUB_TOKEN` is optional. Without it the request uses anonymous access, which GitHub limits to 60
+requests per hour; a scan can use up to 42 requests. Set a fine-grained public read-only token in
+`apps/api/.env` for regular use. The token is sent only as a header and never logged.
+
+To change analyzer behaviour:
+
+1. **Limits** live in `scan.ts` and `files.ts` (request deadline, total deadline, worker count, file
+   counts and byte budgets). Keep them constants: a deployment must not be able to disable a budget.
+2. **Selection** lives in `files.ts`. Add an exclusion or a category there, and extend
+   `test/scanner/github/files.test.ts`.
+3. **Extraction** lives in `extract.ts`. Every parser treats input as untrusted text, caps its input
+   and returns observations only; never execute or evaluate repository content.
+4. **Secret handling** is allowlist-based. Only the documented `.env` keys are read, and credentials,
+   query strings and fragments are stripped before a value becomes evidence. Add a test when you add
+   a key.
+
+GitHub tests are fully offline: the transport is injected, so no token or network access is needed.
+`docs/GITHUB.md` documents the endpoints, selection budget, parsers, error mapping and limitations.
+
 ## Install scripts and npm 11
 
 npm 11 does not run package install scripts until they are explicitly approved. This project
@@ -305,9 +343,11 @@ configuration error at boot.
 `npm test` runs two Vitest projects from one root config:
 
 - **`api`** (Node): environment validation, health/readiness contracts, the error envelope, security
-  headers, version drift, database error translation, the fingerprint engine, and the website
-  scanner (URL policy, fetcher, extractor, scan). Route tests inject fake services through
-  `buildServer({ config, services })` and use `fastify.inject()` — no ports, no real database.
+  headers, version drift, database error translation, the fingerprint engine, the website scanner
+  (URL policy, fetcher, extractor, scan) and the GitHub analyzer (URL parsing, transport, client,
+  file selection, extraction, end-to-end fixture repository). Route tests inject fake services
+  through `buildServer({ config, services })` and use `fastify.inject()` — no ports, no real
+  database, no GitHub token.
 - **`web`** (jsdom, Testing Library): the shell landmarks, live dependency rendering, the
   unreachable state, and gateway failures. `fetch` is stubbed per test.
 
@@ -346,7 +386,9 @@ they also catch a missing CHECK constraint.
 - The website scanner fetches one page and does not execute JavaScript: `JS_GLOBAL` website rules
   cannot fire, and other pages or client-side routes are not inspected (see
   [`SCANNER.md`](SCANNER.md#known-limitations)).
-- The GitHub analyzer (Phase 5) is not implemented, so `GITHUB` rules have no scanner yet.
+- The GitHub analyzer reads a bounded selection of files, not a clone: an import or dependency
+  declared outside that selection is invisible, and very large repositories may report a truncated
+  tree (see [`GITHUB.md`](GITHUB.md#known-limitations)).
 - Invalid rules are reported by the loader but not yet surfaced in an API or UI.
 - 30-day retention is supported by the schema and indexes; the deletion job arrives with scheduled
   work in Phase 6.

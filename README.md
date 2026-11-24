@@ -10,8 +10,8 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 4 complete - website scanner.** The detection engine is now fed by a real scanner. Current
-capabilities:
+**Phase 5 complete - GitHub analyzer.** The same fingerprint engine now has two real inputs: a public
+web page and a public GitHub repository. Current capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
 - Fastify API with environment validation, security headers, CORS and rate limiting.
@@ -23,13 +23,17 @@ capabilities:
   grouped evidence, explicit version conflicts and per-rule accuracy fixtures.
 - An SSRF-safe website scanner: URL policy, pinned DNS, manual redirects, timeouts, byte caps,
   header/HTML/resource extraction and stylesheet inspection, exposed as a stateless preview endpoint.
+- A GitHub analyzer that never clones: fixed-origin REST access, a bounded recursive-tree file
+  selection, manifest/config/import extraction, `.env` redaction and an optional read-only token,
+  exposed as a second stateless preview endpoint.
 - Database integration tests against a separate `stackscan_test` database.
 - Local PostgreSQL and Redis via Docker Compose.
 - A design-token layer and one real screen: the System status page.
 
 See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.md) for the schema,
-[`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) for the detection model and
-[`docs/SCANNER.md`](docs/SCANNER.md) for the scanner's security model and limits.
+[`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) for the detection model,
+[`docs/SCANNER.md`](docs/SCANNER.md) for the website scanner's security model and limits and
+[`docs/GITHUB.md`](docs/GITHUB.md) for the GitHub analyzer's API usage, file selection and redaction.
 
 ## Requirements
 
@@ -63,12 +67,18 @@ npm run dev
 - API: http://localhost:3000
 - Health: http://localhost:3000/health · Readiness: http://localhost:3000/health/ready
 
-Scan a public page (nothing is persisted):
+Scan a public page or a public repository (nothing is persisted):
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/preview/website `
   -ContentType 'application/json' -Body '{"url":"https://example.com"}'
+
+Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/preview/github `
+  -ContentType 'application/json' -Body '{"url":"https://github.com/vercel/next.js"}'
 ```
+
+Anonymous GitHub access allows 60 requests per hour. Set the optional `GITHUB_TOKEN` (public
+read-only) in `apps/api/.env` for regular use; see [`docs/GITHUB.md`](docs/GITHUB.md).
 
 ## Scripts
 
@@ -102,6 +112,7 @@ docs              Blueprint, architecture, development notes
 - [`docs/DATABASE.md`](docs/DATABASE.md) — schema, constraints, migrations, seed and database tests
 - [`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) - evidence model, scoring, versions, rule coverage
 - [`docs/SCANNER.md`](docs/SCANNER.md) - website scanner endpoint, SSRF model, limits, evidence mapping
+- [`docs/GITHUB.md`](docs/GITHUB.md) - GitHub analyzer endpoint, API usage, file selection, redaction
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) - environment variables, commands, troubleshooting
 
 ## Scope

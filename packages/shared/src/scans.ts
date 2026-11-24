@@ -34,3 +34,33 @@ export interface WebsiteScanResult {
   warnings: string[]
   durationMs: number
 }
+
+/** Metadata for a public repository that was analyzed without cloning it. */
+export interface GitHubScanTarget {
+  requestedUrl: string
+  /** Canonical repository URL, derived from the validated input. */
+  repositoryUrl: string
+  owner: string
+  repo: string
+  defaultBranch: string
+  /** GitHub's primary language, or null when GitHub reports none. */
+  language: string | null
+}
+
+export interface GitHubScanResources {
+  /** Files whose contents were downloaded and parsed, in selection order. */
+  analyzedFiles: string[]
+  /** Files the tree listed but the scan did not download. */
+  skippedFiles: number
+  /** True when GitHub truncated the recursive tree response. */
+  treeTruncated: boolean
+}
+
+export interface GitHubScanResult {
+  target: GitHubScanTarget
+  detections: TechnologyDetection[]
+  resources: GitHubScanResources
+  /** Non-fatal problems, e.g. a file that could not be downloaded. */
+  warnings: string[]
+  durationMs: number
+}

@@ -1,12 +1,12 @@
-import type { WebsiteScanResult } from '@stackscan/shared'
+import type { GitHubScanResult, WebsiteScanResult } from '@stackscan/shared'
 import type { FastifyPluginCallback } from 'fastify'
 import { z } from 'zod'
 import { AppError } from '../lib/errors'
 
 /**
- * Synchronous website preview.
+ * Synchronous previews for both analyzers.
  *
- * Nothing is persisted and no job is created: Phase 6 moves the same scanner
+ * Nothing is persisted and no job is created: Phase 6 moves the same scanners
  * behind the queue. Until authentication exists the only abuse controls are the
  * global rate limit and the stricter per-route limit below.
  */
@@ -37,6 +37,26 @@ export const previewRoutes: FastifyPluginCallback = (app) => {
       }
 
       return app.detection.scanWebsite(parsed.data.url)
+    },
+  )
+
+  app.post(
+    '/preview/github',
+    { config: { rateLimit: PREVIEW_RATE_LIMIT } },
+    async (request): Promise<GitHubScanResult> => {
+      const parsed = previewBodySchema.safeParse(request.body)
+
+      if (!parsed.success) {
+        const detail = parsed.error.issues.map((issue) => issue.message).join(' ')
+
+        throw new AppError(
+          'invalid_request',
+          detail.length > 0 ? detail : 'Provide a JSON body with a single "url" string.',
+          400,
+        )
+      }
+
+      return app.detection.scanGitHub(parsed.data.url)
     },
   )
 }
