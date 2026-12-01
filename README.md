@@ -10,8 +10,8 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 5 complete - GitHub analyzer.** The same fingerprint engine now has two real inputs: a public
-web page and a public GitHub repository. Current capabilities:
+**Phase 6 complete - background processing.** Scans are now persisted and processed asynchronously by
+a BullMQ worker, and the owner polls a report that survives restarts. Current capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
 - Fastify API with environment validation, security headers, CORS and rate limiting.
@@ -26,14 +26,20 @@ web page and a public GitHub repository. Current capabilities:
 - A GitHub analyzer that never clones: fixed-origin REST access, a bounded recursive-tree file
   selection, manifest/config/import extraction, `.env` redaction and an optional read-only token,
   exposed as a second stateless preview endpoint.
+- Asynchronous scan lifecycle: `POST /api/v1/scans` persists and enqueues, a separate worker runs the
+  same scanners, and `GET /api/v1/scans/:id` polls a report with detections, evidence and coverage.
+- Guest ownership by HttpOnly cookie, three retries with exponential backoff, permanent-failure
+  short-circuiting, a 60-second report cache and a daily 30-day retention job.
 - Database integration tests against a separate `stackscan_test` database.
 - Local PostgreSQL and Redis via Docker Compose.
 - A design-token layer and one real screen: the System status page.
 
 See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.md) for the schema,
 [`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) for the detection model,
-[`docs/SCANNER.md`](docs/SCANNER.md) for the website scanner's security model and limits and
-[`docs/GITHUB.md`](docs/GITHUB.md) for the GitHub analyzer's API usage, file selection and redaction.
+[`docs/SCANNER.md`](docs/SCANNER.md) for the website scanner's security model and limits,
+[`docs/GITHUB.md`](docs/GITHUB.md) for the GitHub analyzer's API usage, file selection and
+redaction, and [`docs/BACKGROUND.md`](docs/BACKGROUND.md) for the scan lifecycle, retries, cache and
+retention.
 
 ## Requirements
 
@@ -59,7 +65,7 @@ npm run services:up
 npm run db:migrate
 npm run db:seed
 
-# 5. Run API + web together
+# 5. Run API + worker + web together
 npm run dev
 ```
 
@@ -67,7 +73,22 @@ npm run dev
 - API: http://localhost:3000
 - Health: http://localhost:3000/health · Readiness: http://localhost:3000/health/ready
 
-Scan a public page or a public repository (nothing is persisted):
+Scan a public page or a public repository as a persisted job. Keep the cookie: it owns the scan.
+
+```powershell
+$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$scan = Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/scans `
+  -ContentType 'application/json' -Body '{"type":"WEBSITE","target":"https://example.com"}' `
+  -WebSession $session
+
+Invoke-RestMethod -Uri ("http://localhost:3000" + $scan.statusUrl) -WebSession $session
+```
+
+The scan starts as `PENDING`, moves to `PROCESSING` and ends `COMPLETED` or `FAILED`. Poll the status
+URL; `Retry-After` says how long to wait. See [`docs/BACKGROUND.md`](docs/BACKGROUND.md) for the full
+lifecycle.
+
+Synchronous previews (nothing is persisted) remain available for both analyzers:
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/preview/website `
@@ -84,8 +105,9 @@ read-only) in `apps/api/.env` for regular use; see [`docs/GITHUB.md`](docs/GITHU
 
 | Command                                 | Purpose                              |
 | --------------------------------------- | ------------------------------------ |
-| `npm run dev`                           | API and web dev servers together     |
+| `npm run dev`                           | API, worker and web together         |
 | `npm run dev:api` / `npm run dev:web`   | One server at a time                 |
+| `npm run dev:worker` / `start:worker`   | Background worker, watching or not   |
 | `npm run typecheck`                     | TypeScript, all workspaces           |
 | `npm run lint` / `npm run lint:fix`     | ESLint (type-aware)                  |
 | `npm run format`                        | Prettier write                       |
@@ -113,6 +135,7 @@ docs              Blueprint, architecture, development notes
 - [`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) - evidence model, scoring, versions, rule coverage
 - [`docs/SCANNER.md`](docs/SCANNER.md) - website scanner endpoint, SSRF model, limits, evidence mapping
 - [`docs/GITHUB.md`](docs/GITHUB.md) - GitHub analyzer endpoint, API usage, file selection, redaction
+- [`docs/BACKGROUND.md`](docs/BACKGROUND.md) - scan lifecycle, queue, retries, ownership, cache, retention
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) - environment variables, commands, troubleshooting
 
 ## Scope

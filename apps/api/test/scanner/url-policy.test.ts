@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { isPrivateAddress, validateTarget } from '../../src/scanner/website/url-policy'
+import {
+  isPrivateAddress,
+  parseTargetUrl,
+  validateTarget,
+} from '../../src/scanner/website/url-policy'
 
 const PUBLIC_IPV4 = '93.184.216.34'
 const PUBLIC_IPV6 = '2606:2800:220:1:248:1893:25c8:1946'
@@ -161,5 +165,25 @@ describe('validateTarget', () => {
   it('accepts a public hostname', async () => {
     const target = await validateTarget('https://example.com', { resolver: publicResolver })
     expect(target.addresses).toHaveLength(1)
+  })
+})
+
+describe('parseTargetUrl', () => {
+  it('normalises the URL without resolving DNS', () => {
+    const parsed = parseTargetUrl('https://Example.com/path#section')
+
+    expect(parsed.hostname).toBe('example.com')
+    expect(parsed.url.toString()).toBe('https://example.com/path')
+  })
+
+  it('accepts a private address, leaving the SSRF decision to the scanner', () => {
+    expect(parseTargetUrl('http://127.0.0.1').hostname).toBe('127.0.0.1')
+  })
+
+  it('rejects syntax the scanner would reject later', () => {
+    expect(() => parseTargetUrl('example.com')).toThrow(/complete URL/)
+    expect(() => parseTargetUrl('ftp://example.com')).toThrow(/http/)
+    expect(() => parseTargetUrl('https://user:secret@example.com')).toThrow(/credentials/)
+    expect(() => parseTargetUrl('https://example.com:8080')).toThrow(/ports/)
   })
 })

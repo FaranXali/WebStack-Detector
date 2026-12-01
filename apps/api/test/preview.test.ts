@@ -18,11 +18,20 @@ const config: AppConfig = loadConfig({
 const database: DatabaseService = {
   probe: () => Promise.resolve({ status: 'up', latencyMs: 1, detail: 'SELECT 1', error: null }),
   loadFingerprintRules: () => Promise.resolve({ rules: [], invalid: [] }),
+  createScan: () => Promise.resolve({ id: 'scan-test', createdAt: new Date(0) }),
+  getScanForGuest: () => Promise.resolve(null),
+  claimScan: () => Promise.resolve(null),
+  completeScan: () => Promise.resolve(),
+  failScan: () => Promise.resolve(),
+  deleteScansOlderThan: () => Promise.resolve(0),
   close: () => Promise.resolve(),
 }
 
 const redis: RedisService = {
   probe: () => Promise.resolve({ status: 'up', latencyMs: 1, detail: 'PING', error: null }),
+  getJson: () => Promise.resolve(null),
+  setJson: () => Promise.resolve(),
+  del: () => Promise.resolve(),
   close: () => Promise.resolve(),
 }
 

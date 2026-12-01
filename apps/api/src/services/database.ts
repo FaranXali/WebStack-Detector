@@ -1,11 +1,19 @@
-import type { ProbeResult } from '@stackscan/shared'
+import type {
+  GitHubScanResult,
+  ProbeResult,
+  ScanFailure,
+  ScanReport,
+  ScanType,
+  WebsiteScanResult,
+} from '@stackscan/shared'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { z } from 'zod'
-import { PrismaClient } from '../generated/prisma/client.ts'
+import { PrismaClient, type Prisma } from '../generated/prisma/client.ts'
 import { elapsedMs, withTimeout } from '../lib/async'
 import { toErrorMessage } from '../lib/errors'
 import { formatEndpoint } from '../lib/urls'
 import { loadFingerprintRules, type FingerprintRuleLoad } from './fingerprint-rules'
+import { buildDetectionInserts, buildScanMetadata, parseScanMetadata } from './scan-records'
 
 const PROBE_TIMEOUT_MS = 2000
 
@@ -42,14 +50,103 @@ const driverAdapterErrorSchema = z.object({
 
 const errorCodeSchema = z.object({ code: z.string() })
 
+export interface CreateScanRecordInput {
+  target: string
+  scanType: ScanType
+  /** Opaque guest cookie value; the schema requires exactly one owner. */
+  guestId: string
+}
+
+export interface ClaimedScan {
+  id: string
+  target: string
+  scanType: ScanType
+  /** Null for a user-owned scan; Phase 9 adds those. */
+  guestId: string | null
+}
+
 export interface DatabaseService {
   probe(): Promise<ProbeResult>
   /** Enabled fingerprint rules, validated. Used to build the detection engine. */
   loadFingerprintRules(): Promise<FingerprintRuleLoad>
+  /** Creates a PENDING scan owned by a guest. */
+  createScan(input: CreateScanRecordInput): Promise<{ id: string; createdAt: Date }>
+  /** Returns a scan only when it belongs to this guest; otherwise null. */
+  getScanForGuest(id: string, guestId: string): Promise<ScanReport | null>
+  /**
+   * Moves a scan to PROCESSING and returns what the worker needs.
+   * Returns null when the scan does not exist or has already completed, which
+   * makes a redelivered job a no-op instead of duplicate work.
+   */
+  claimScan(id: string): Promise<ClaimedScan | null>
+  /** Replaces detections atomically and marks the scan COMPLETED. */
+  completeScan(
+    id: string,
+    scanType: ScanType,
+    result: WebsiteScanResult | GitHubScanResult,
+  ): Promise<void>
+  /** Marks a scan FAILED unless it already completed. */
+  failScan(id: string, failure: ScanFailure): Promise<void>
+  /** Retention: removes scans created before the cutoff. Returns the count. */
+  deleteScansOlderThan(cutoff: Date): Promise<number>
   close(): Promise<void>
 }
 
 const RULES_LOAD_TIMEOUT_MS = 5_000
+
+type ScanReportRow = Prisma.ScanGetPayload<{
+  include: {
+    detections: {
+      include: {
+        technology: {
+          select: { id: true; slug: true; name: true; description: true; website: true }
+        }
+        evidence: true
+      }
+    }
+  }
+}>
+
+const scanReportInclude = {
+  detections: {
+    // Strongest evidence first; the client renders the list as-is.
+    orderBy: { confidenceScore: 'desc' },
+    include: {
+      technology: {
+        select: { id: true, slug: true, name: true, description: true, website: true },
+      },
+      evidence: { orderBy: { createdAt: 'asc' } },
+    },
+  },
+} as const
+
+function toScanReport(row: ScanReportRow): ScanReport {
+  return {
+    id: row.id,
+    type: row.scanType,
+    status: row.status,
+    target: row.target,
+    createdAt: row.createdAt.toISOString(),
+    startedAt: row.startedAt?.toISOString() ?? null,
+    completedAt: row.completedAt?.toISOString() ?? null,
+    metadata: parseScanMetadata(row.metadata),
+    error: row.errorCode === null ? null : { code: row.errorCode, message: row.error ?? '' },
+    detections: row.detections.map((detection) => ({
+      technology: detection.technology,
+      version: detection.detectedVersion,
+      confidence: {
+        score: detection.confidenceScore,
+        level: detection.confidenceLevel,
+      },
+      evidence: detection.evidence.map((evidence) => ({
+        type: evidence.evidenceType,
+        source: evidence.source,
+        description: evidence.description,
+        matchedValue: evidence.matchedValue,
+      })),
+    })),
+  }
+}
 
 function readDriverAdapterCause(
   error: unknown,
@@ -118,6 +215,114 @@ export function createDatabaseService(connectionString: string): DatabaseService
       // A scan must not hang on a stalled database: the API waits, then fails
       // with a clear 503 instead of holding the request open indefinitely.
       return withTimeout(loadFingerprintRules(client), RULES_LOAD_TIMEOUT_MS, 'rule loading')
+    },
+
+    async createScan(input: CreateScanRecordInput): Promise<{ id: string; createdAt: Date }> {
+      return client.scan.create({
+        data: {
+          target: input.target,
+          scanType: input.scanType,
+          guestId: input.guestId,
+          status: 'PENDING',
+        },
+        select: { id: true, createdAt: true },
+      })
+    },
+
+    async getScanForGuest(id: string, guestId: string): Promise<ScanReport | null> {
+      const row = await client.scan.findFirst({
+        // Ownership is part of the filter, so another guest's scan is
+        // indistinguishable from a missing one.
+        where: { id, guestId },
+        include: scanReportInclude,
+      })
+
+      return row === null ? null : toScanReport(row)
+    },
+
+    async claimScan(id: string): Promise<ClaimedScan | null> {
+      const row = await client.scan.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          target: true,
+          scanType: true,
+          guestId: true,
+          status: true,
+          startedAt: true,
+        },
+      })
+
+      if (row === null || row.status === 'COMPLETED' || row.status === 'FAILED') return null
+
+      await client.scan.update({
+        where: { id },
+        data: {
+          status: 'PROCESSING',
+          // Keep the first start time across retries; it is the scan's real age.
+          startedAt: row.startedAt ?? new Date(),
+          errorCode: null,
+          error: null,
+        },
+      })
+
+      return { id: row.id, target: row.target, scanType: row.scanType, guestId: row.guestId }
+    },
+
+    async completeScan(
+      id: string,
+      scanType: ScanType,
+      result: WebsiteScanResult | GitHubScanResult,
+    ): Promise<void> {
+      const detections = buildDetectionInserts(result)
+      const metadata = buildScanMetadata(scanType, result)
+
+      await client.$transaction(async (tx) => {
+        // Idempotent: a retry rewrites the result instead of accumulating rows.
+        await tx.detection.deleteMany({ where: { scanId: id } })
+
+        for (const detection of detections) {
+          await tx.detection.create({
+            data: {
+              scanId: id,
+              technologyId: detection.technologyId,
+              detectedVersion: detection.detectedVersion,
+              confidenceScore: detection.confidenceScore,
+              confidenceLevel: detection.confidenceLevel,
+              evidence: { create: detection.evidence },
+            },
+          })
+        }
+
+        await tx.scan.update({
+          where: { id },
+          data: {
+            status: 'COMPLETED',
+            completedAt: new Date(),
+            metadata: metadata as unknown as Prisma.InputJsonValue,
+            errorCode: null,
+            error: null,
+          },
+        })
+      })
+    },
+
+    async failScan(id: string, failure: ScanFailure): Promise<void> {
+      // A late failure must not erase a completed report.
+      await client.scan.updateMany({
+        where: { id, status: { not: 'COMPLETED' } },
+        data: {
+          status: 'FAILED',
+          completedAt: new Date(),
+          errorCode: failure.code,
+          error: failure.message,
+        },
+      })
+    },
+
+    async deleteScansOlderThan(cutoff: Date): Promise<number> {
+      const result = await client.scan.deleteMany({ where: { createdAt: { lt: cutoff } } })
+      return result.count
     },
 
     async close(): Promise<void> {

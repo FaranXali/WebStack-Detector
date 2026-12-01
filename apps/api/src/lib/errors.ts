@@ -47,3 +47,20 @@ export class AppError extends Error {
     this.statusCode = statusCode
   }
 }
+
+/**
+ * A failure that retrying cannot fix: an invalid URL, a missing repository, a
+ * rate limit whose reset window outlasts the retry budget.
+ *
+ * Kept independent of BullMQ so the processor can be tested without a queue;
+ * the worker adapter maps this to BullMQ's `UnrecoverableError`.
+ */
+export class PermanentScanError extends Error {
+  readonly code: string
+
+  constructor(code: string, message: string) {
+    super(message)
+    this.name = 'PermanentScanError'
+    this.code = code
+  }
+}

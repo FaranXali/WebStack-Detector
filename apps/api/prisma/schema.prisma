@@ -104,6 +104,13 @@ model Scan {
   completedAt DateTime?
   createdAt   DateTime   @default(now())
 
+  /// Stable failure code, e.g. `github_rate_limited`. Null unless status=FAILED.
+  errorCode String?
+  /// Bounded, client-safe failure message. Never a stack trace or raw payload.
+  error     String?
+  /// Per-type coverage: final URL, redirects, analyzed files, warnings, duration.
+  metadata  Json?
+
   user       User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
   detections Detection[]
 

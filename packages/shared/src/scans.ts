@@ -1,4 +1,4 @@
-import type { TechnologyDetection } from './detection'
+import type { ConfidenceLevel, ObservationType, TechnologyDetection } from './detection'
 
 /**
  * Result of scanning a single web page.
@@ -63,4 +63,127 @@ export interface GitHubScanResult {
   /** Non-fatal problems, e.g. a file that could not be downloaded. */
   warnings: string[]
   durationMs: number
+}
+
+// ---------------------------------------------------------------------------
+// Persisted scans
+// ---------------------------------------------------------------------------
+
+/** Mirrors Prisma's ScanType. Kept as strings so API payloads stay transport-safe. */
+export const SCAN_TYPES = ['WEBSITE', 'GITHUB'] as const
+
+export type ScanType = (typeof SCAN_TYPES)[number]
+
+/** Mirrors Prisma's ScanStatus. */
+export const SCAN_STATUSES = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED'] as const
+
+export type ScanStatus = (typeof SCAN_STATUSES)[number]
+
+export interface CreateScanRequest {
+  type: ScanType
+  target: string
+}
+
+export interface CreateScanResponse {
+  id: string
+  type: ScanType
+  status: ScanStatus
+  /** Canonical target that was stored, which may differ from the submitted text. */
+  target: string
+  createdAt: string
+  /** Relative URL to poll for this scan. */
+  statusUrl: string
+}
+
+/**
+ * Evidence as it is stored in PostgreSQL.
+ *
+ * The live preview shape also carries the rule's weight and group, which are
+ * scoring internals. History keeps what a report needs to explain itself: the
+ * mechanism, where it was found, which rule matched, and the exact text.
+ */
+export interface PersistedEvidence {
+  type: ObservationType
+  /** Concrete origin: header name, script URL, manifest path, config file… */
+  source: string
+  /** Human-readable rule name, e.g. "Server header reports Next.js". */
+  description: string
+  /** The exact matched text. */
+  matchedValue: string
+}
+
+export interface PersistedDetection {
+  technology: {
+    id: string
+    slug: string
+    name: string
+    description: string | null
+    website: string | null
+  }
+  /** Null when no version could be determined, or when candidates conflicted. */
+  version: string | null
+  confidence: {
+    score: number
+    level: ConfidenceLevel
+  }
+  evidence: PersistedEvidence[]
+}
+
+/**
+ * Coverage metadata for a persisted scan.
+ *
+ * `kind` mirrors the scan type and lets a consumer narrow the union without
+ * cross-referencing the parent report.
+ */
+export interface WebsiteScanMetadata {
+  kind: 'WEBSITE'
+  requestedUrl: string
+  finalUrl: string
+  status: number
+  contentType: string | null
+  redirects: string[]
+  scripts: string[]
+  stylesheets: string[]
+  stylesheetsInspected: number
+  warnings: string[]
+  durationMs: number
+}
+
+export interface GitHubScanMetadata {
+  kind: 'GITHUB'
+  requestedUrl: string
+  repositoryUrl: string
+  owner: string
+  repo: string
+  defaultBranch: string
+  language: string | null
+  analyzedFiles: string[]
+  skippedFiles: number
+  treeTruncated: boolean
+  warnings: string[]
+  durationMs: number
+}
+
+export type ScanMetadata = WebsiteScanMetadata | GitHubScanMetadata
+
+/** A failure that is safe to show to the scan's owner. */
+export interface ScanFailure {
+  /** Stable machine-readable code, e.g. `github_rate_limited`. */
+  code: string
+  /** Bounded, human-readable explanation. Never a stack trace. */
+  message: string
+}
+
+export interface ScanReport {
+  id: string
+  type: ScanType
+  status: ScanStatus
+  /** Canonical target stored when the scan was created. */
+  target: string
+  createdAt: string
+  startedAt: string | null
+  completedAt: string | null
+  metadata: ScanMetadata | null
+  error: ScanFailure | null
+  detections: PersistedDetection[]
 }

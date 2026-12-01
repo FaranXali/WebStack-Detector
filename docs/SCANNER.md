@@ -142,8 +142,9 @@ messages are still hidden in production.
   some sites that clearly use Tailwind may not report it from CSS alone.
 - **No authentication.** Only the global and per-route rate limits protect the endpoint until
   Phase 9.
-- **Synchronous request.** The endpoint holds the request open for the scan (bounded by 20 s). Phase 6
-  moves the identical scanner into a BullMQ worker with persisted scan lifecycle.
+- **Synchronous preview.** `POST /api/v1/preview/website` holds the request open for the scan (bounded
+  by 20 s). The same scanner also runs in the background worker for persisted scans created with
+  `POST /api/v1/scans`; see [`BACKGROUND.md`](BACKGROUND.md).
 
 ## Tests
 

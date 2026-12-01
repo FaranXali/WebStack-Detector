@@ -1,14 +1,19 @@
 import { API_PREFIX } from '@stackscan/shared'
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify'
+import cookie from '@fastify/cookie'
+import Fastify, { type FastifyInstance } from 'fastify'
 import type { AppConfig } from './config/env'
+import { loggerOptions } from './lib/logger'
 import { errorHandlerPlugin } from './plugins/error-handler'
 import { createSecurityPlugin } from './plugins/security'
 import { healthRoutes } from './routes/health'
 import { previewRoutes } from './routes/preview'
+import { scanRoutes } from './routes/scans'
 import { systemRoutes } from './routes/system'
 import { createDatabaseService, type DatabaseService } from './services/database'
 import { createDetectionService, type DetectionService } from './services/detection'
+import { createScanQueue, type ScanQueueService } from './services/queue'
 import { createRedisService, type RedisService } from './services/redis'
+import { createScanService, type ScanService } from './services/scans'
 
 export interface BuildServerOptions {
   config: AppConfig
@@ -20,26 +25,10 @@ export interface BuildServerOptions {
     database?: DatabaseService
     redis?: RedisService
     detection?: DetectionService
+    queue?: ScanQueueService
+    scans?: ScanService
   }
   startedAt?: Date
-}
-
-function loggerOptions(config: AppConfig): FastifyServerOptions['logger'] {
-  // Tests get no logger: output noise and a pino-pretty worker are both
-  // unwanted, and failures are asserted rather than read from logs.
-  if (config.nodeEnv === 'test') return false
-
-  if (config.isProduction) {
-    return { level: config.logLevel }
-  }
-
-  return {
-    level: config.logLevel,
-    transport: {
-      target: 'pino-pretty',
-      options: { colorize: true, translateTime: 'HH:MM:ss.l', ignore: 'pid,hostname' },
-    },
-  }
 }
 
 /**
@@ -71,17 +60,30 @@ export async function buildServer({
         githubScanner: { token: config.githubToken },
       }),
   )
+  // Lazy: no Redis connection is opened until the first enqueue.
+  app.decorate('queue', services?.queue ?? createScanQueue(config.redisUrl))
+  app.decorate(
+    'scans',
+    services?.scans ??
+      createScanService({
+        database: app.database,
+        queue: app.queue,
+        cache: app.redis,
+      }),
+  )
 
   app.addHook('onClose', async () => {
-    // Close both even if one fails, then let Fastify surface the outcome.
-    await Promise.allSettled([app.database.close(), app.redis.close()])
+    // Close everything even if one fails, then let Fastify surface the outcome.
+    await Promise.allSettled([app.database.close(), app.redis.close(), app.queue.close()])
   })
 
+  await app.register(cookie)
   await app.register(createSecurityPlugin(config))
   await app.register(errorHandlerPlugin)
   await app.register(healthRoutes)
   await app.register(systemRoutes, { prefix: API_PREFIX })
   await app.register(previewRoutes, { prefix: API_PREFIX })
+  await app.register(scanRoutes, { prefix: API_PREFIX })
 
   return app
 }

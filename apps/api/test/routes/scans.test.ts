@@ -1,0 +1,329 @@
+import type { CreateScanResponse, ScanFailure, ScanReport } from '@stackscan/shared'
+import type { FastifyInstance } from 'fastify'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadConfig, type AppConfig } from '../../src/config/env'
+import { buildServer } from '../../src/server'
+import type { DatabaseService } from '../../src/services/database'
+import type { DetectionService } from '../../src/services/detection'
+import type { ScanQueueService } from '../../src/services/queue'
+import type { RedisService } from '../../src/services/redis'
+import {
+  createScanService,
+  type CreateScanInput,
+  type CreatedScan,
+  type ScanService,
+} from '../../src/services/scans'
+
+const config: AppConfig = loadConfig({
+  NODE_ENV: 'test',
+  DATABASE_URL: 'postgresql://stackscan:stackscan@localhost:5432/stackscan',
+  REDIS_URL: 'redis://localhost:6379',
+  LOG_LEVEL: 'fatal',
+})
+
+const guestId = 'b'.repeat(64)
+
+const database: DatabaseService = {
+  probe: () => Promise.resolve({ status: 'up', latencyMs: 1, detail: 'SELECT 1', error: null }),
+  loadFingerprintRules: () => Promise.resolve({ rules: [], invalid: [] }),
+  createScan: () => Promise.resolve({ id: 'scan-1', createdAt: new Date(0) }),
+  getScanForGuest: () => Promise.resolve(null),
+  claimScan: () => Promise.resolve(null),
+  completeScan: () => Promise.resolve(),
+  failScan: () => Promise.resolve(),
+  deleteScansOlderThan: () => Promise.resolve(0),
+  close: () => Promise.resolve(),
+}
+
+const redis: RedisService = {
+  probe: () => Promise.resolve({ status: 'up', latencyMs: 1, detail: 'PING', error: null }),
+  getJson: () => Promise.resolve(null),
+  setJson: () => Promise.resolve(),
+  del: () => Promise.resolve(),
+  close: () => Promise.resolve(),
+}
+
+const detection: DetectionService = {
+  scanWebsite: () => Promise.reject(new Error('not used')),
+  scanGitHub: () => Promise.reject(new Error('not used')),
+  detect: () => Promise.resolve([]),
+}
+
+const queue: ScanQueueService = {
+  enqueue: () => Promise.resolve(),
+  scheduleRetention: () => Promise.resolve(),
+  close: () => Promise.resolve(),
+}
+
+function createdScan(input: CreateScanInput): CreatedScan {
+  return {
+    id: 'scan-1',
+    type: input.type,
+    status: 'PENDING',
+    target: input.target,
+    createdAt: new Date(0).toISOString(),
+  }
+}
+
+function fakeScans(overrides: Partial<ScanService> = {}): ScanService {
+  return {
+    create: (input) => Promise.resolve(createdScan(input)),
+    get: () => Promise.resolve(null),
+    ...overrides,
+  }
+}
+
+function createMock() {
+  return vi.fn((input: CreateScanInput) => Promise.resolve(createdScan(input)))
+}
+
+function report(overrides: Partial<ScanReport> = {}): ScanReport {
+  return {
+    id: 'scan-1',
+    type: 'WEBSITE',
+    status: 'PENDING',
+    target: 'https://example.com/',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    startedAt: null,
+    completedAt: null,
+    metadata: null,
+    error: null,
+    detections: [],
+    ...overrides,
+  }
+}
+
+let server: FastifyInstance | undefined
+
+afterEach(async () => {
+  await server?.close()
+  server = undefined
+})
+
+async function start(services: { scans?: ScanService } = {}): Promise<FastifyInstance> {
+  server = await buildServer({
+    config,
+    services: {
+      database,
+      redis,
+      detection,
+      queue,
+      scans: services.scans ?? fakeScans(),
+    },
+  })
+  return server
+}
+
+function setCookieHeader(response: { headers: Record<string, unknown> }): string {
+  const value = response.headers['set-cookie']
+  if (Array.isArray(value)) return value.join(';')
+  return typeof value === 'string' ? value : ''
+}
+
+describe('POST /api/v1/scans', () => {
+  it('creates a scan, returns 202 and issues a guest cookie', async () => {
+    const create = createMock()
+    const app = await start({ scans: fakeScans({ create }) })
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/scans',
+      payload: { type: 'WEBSITE', target: 'https://example.com/page#section' },
+    })
+
+    expect(response.statusCode).toBe(202)
+    expect(response.headers.location).toBe('/api/v1/scans/scan-1')
+
+    const body = response.json<CreateScanResponse>()
+    expect(body).toEqual({
+      id: 'scan-1',
+      type: 'WEBSITE',
+      status: 'PENDING',
+      target: 'https://example.com/page',
+      createdAt: '1970-01-01T00:00:00.000Z',
+      statusUrl: '/api/v1/scans/scan-1',
+    })
+
+    const cookie = setCookieHeader(response)
+    expect(cookie).toContain('stackscan_guest=')
+    expect(cookie).toContain('HttpOnly')
+    expect(cookie).toContain('SameSite=Lax')
+
+    const input = create.mock.calls[0]?.[0]
+    expect(input?.guestId).toMatch(/^[a-f0-9]{64}$/)
+  })
+
+  it('reuses a valid guest cookie instead of issuing another', async () => {
+    const create = createMock()
+    const app = await start({ scans: fakeScans({ create }) })
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/scans',
+      payload: { type: 'WEBSITE', target: 'https://example.com' },
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(202)
+    expect(response.headers['set-cookie']).toBeUndefined()
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ guestId }))
+  })
+
+  it('canonicalises a GitHub repository URL', async () => {
+    const create = createMock()
+    const app = await start({ scans: fakeScans({ create }) })
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/scans',
+      payload: { type: 'GITHUB', target: 'https://github.com/owner/repo.git' },
+    })
+
+    expect(response.statusCode).toBe(202)
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ target: 'https://github.com/owner/repo' }),
+    )
+  })
+
+  it('rejects an invalid type without creating a scan', async () => {
+    const create = createMock()
+    const app = await start({ scans: fakeScans({ create }) })
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/scans',
+      payload: { type: 'DATABASE', target: 'https://example.com' },
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toMatchObject({ error: { code: 'invalid_request' } })
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('rejects unknown fields', async () => {
+    const app = await start()
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/scans',
+      payload: { type: 'WEBSITE', target: 'https://example.com', depth: 2 },
+    })
+
+    expect(response.statusCode).toBe(400)
+  })
+
+  it('rejects a malformed URL before creating a scan', async () => {
+    const create = createMock()
+    const app = await start({ scans: fakeScans({ create }) })
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/scans',
+      payload: { type: 'WEBSITE', target: 'not a url' },
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toMatchObject({ error: { code: 'invalid_url' } })
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('marks the scan failed and returns 503 when the queue is unavailable', async () => {
+    const failScan = vi.fn((id: string, failure: ScanFailure) => {
+      // The assertion below reads the recorded arguments.
+      void id
+      void failure
+      return Promise.resolve()
+    })
+    const scans = createScanService({
+      database: { ...database, failScan },
+      queue: { enqueue: () => Promise.reject(new Error('redis down')) },
+      cache: redis,
+    })
+    const app = await start({ scans })
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/scans',
+      payload: { type: 'WEBSITE', target: 'https://example.com' },
+    })
+
+    expect(response.statusCode).toBe(503)
+    expect(response.json()).toMatchObject({ error: { code: 'queue_unavailable' } })
+
+    const failure = failScan.mock.calls[0]?.[1]
+    expect(failure?.code).toBe('queue_unavailable')
+    expect(failure?.message).toContain('Background processing')
+  })
+})
+
+describe('GET /api/v1/scans/:id', () => {
+  it('returns an in-progress report with a polling hint', async () => {
+    const get = vi.fn(() => Promise.resolve(report()))
+    const app = await start({ scans: fakeScans({ get }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1',
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.headers['retry-after']).toBe('2')
+    expect(response.headers['cache-control']).toBe('no-store')
+    expect(response.json<ScanReport>()).toMatchObject({ id: 'scan-1', status: 'PENDING' })
+    expect(get).toHaveBeenCalledWith('scan-1', guestId)
+  })
+
+  it('returns a completed report without a polling hint', async () => {
+    const app = await start({
+      scans: fakeScans({ get: () => Promise.resolve(report({ status: 'COMPLETED' })) }),
+    })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1',
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.headers['retry-after']).toBeUndefined()
+    expect(response.headers['cache-control']).toBe('no-store')
+  })
+
+  it('returns 404 when no guest cookie is present', async () => {
+    const get = vi.fn(() => Promise.resolve(report()))
+    const app = await start({ scans: fakeScans({ get }) })
+
+    const response = await app.inject({ method: 'GET', url: '/api/v1/scans/scan-1' })
+
+    expect(response.statusCode).toBe(404)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 for another guest, without revealing the scan exists', async () => {
+    const app = await start({ scans: fakeScans({ get: () => Promise.resolve(null) }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1',
+      cookies: { stackscan_guest: 'c'.repeat(64) },
+    })
+
+    expect(response.statusCode).toBe(404)
+    expect(response.json()).toMatchObject({ error: { code: 'not_found' } })
+  })
+
+  it('returns 404 for a malformed scan id', async () => {
+    const get = vi.fn(() => Promise.resolve(report()))
+    const app = await start({ scans: fakeScans({ get }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/v1/scans/${'x'.repeat(65)}`,
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(404)
+    expect(get).not.toHaveBeenCalled()
+  })
+})

@@ -280,4 +280,6 @@ Coverage:
 - **Declared versions only.** Lockfiles are ignored, and ranges are not reported as versions.
 - **GitHub's `language` field is metadata**, not a detection. It is shown on the target but never
   turned into a technology detection by itself.
-- **No persistence.** A preview is not a saved scan; Phase 6 moves the same analyzer behind the queue.
+- **No persistence in the preview.** A preview is not a saved scan. Use `POST /api/v1/scans` with
+  `"type": "GITHUB"` for a persisted, polled report; the worker runs this same analyzer. See
+  [`BACKGROUND.md`](BACKGROUND.md).

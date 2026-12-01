@@ -14,8 +14,9 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "concurrently --names api,web --prefix-colors blue,magenta \"npm:dev:api\" \"npm:dev:web\"",
+    "dev": "concurrently --names api,worker,web --prefix-colors blue,yellow,magenta \"npm:dev:api\" \"npm:dev:worker\" \"npm:dev:web\"",
     "dev:api": "npm run dev --workspace @stackscan/api",
+    "dev:worker": "npm run dev:worker --workspace @stackscan/api",
     "dev:web": "npm run dev --workspace @stackscan/web",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",

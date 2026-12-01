@@ -6,7 +6,9 @@
   "description": "StackScan HTTP API.",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "dev:worker": "tsx watch src/worker/index.ts",
     "start": "tsx src/index.ts",
+    "start:worker": "tsx src/worker/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
@@ -16,18 +18,21 @@
     "test:db": "tsx test/db/prepare.ts && vitest run --config vitest.db.config.ts"
   },
   "dependencies": {
+    "@fastify/cookie": "11.1.5",
     "@fastify/cors": "11.4.3",
     "@fastify/helmet": "13.2.0",
     "@fastify/rate-limit": "11.2.2",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "@stackscan/shared": "*",
+    "bullmq": "6.7.10",
     "dotenv": "18.0.10",
     "fastify": "5.12.8",
     "fastify-plugin": "6.0.1",
     "ioredis": "6.0.0",
     "node-html-parser": "9.0.7",
     "pg": "8.23.1",
+    "pino": "10.4.0",
     "undici": "8.12.4",
     "zod": "4.6.7"
   },

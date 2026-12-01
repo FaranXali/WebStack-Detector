@@ -113,17 +113,24 @@ function readMappedIpv4(address: string): string | null {
   return match?.[1] ?? null
 }
 
+export interface ParsedTarget {
+  /** URL with fragments removed and no credentials. */
+  url: URL
+  /** Lower-cased hostname without IPv6 brackets or a trailing dot. */
+  hostname: string
+}
+
 /**
- * Validates a URL and resolves it to addresses that may be contacted.
+ * Syntax-level validation, with no DNS lookup.
  *
- * Every returned address is checked; a hostname with one public and one private
- * answer is rejected rather than raced, because which answer wins is not ours to
- * predict.
+ * The API uses this to reject a malformed target before creating a scan row.
+ * The worker still runs the full `validateTarget`, because only the scanner
+ * knows which addresses the name resolves to at the moment it connects.
  */
-export async function validateTarget(
+export function parseTargetUrl(
   rawUrl: string,
-  options: UrlPolicyOptions = {},
-): Promise<ValidatedTarget> {
+  options: Pick<UrlPolicyOptions, 'allowedPorts'> = {},
+): ParsedTarget {
   const trimmed = rawUrl.trim()
 
   if (trimmed.length === 0) {
@@ -171,6 +178,22 @@ export async function validateTarget(
   if (hostname.length === 0) {
     throw new AppError('invalid_url', 'The URL does not contain a hostname.', 400)
   }
+
+  return { url, hostname }
+}
+
+/**
+ * Validates a URL and resolves it to addresses that may be contacted.
+ *
+ * Every returned address is checked; a hostname with one public and one private
+ * answer is rejected rather than raced, because which answer wins is not ours to
+ * predict.
+ */
+export async function validateTarget(
+  rawUrl: string,
+  options: UrlPolicyOptions = {},
+): Promise<ValidatedTarget> {
+  const { url, hostname } = parseTargetUrl(rawUrl, options)
 
   const literalFamily = isIP(hostname)
   let addresses: ResolvedAddress[]

@@ -72,4 +72,15 @@ describe('loadConfig', () => {
   it('rejects an unknown log level rather than silently defaulting', () => {
     expect(() => loadConfig({ ...validEnv, LOG_LEVEL: 'verbose' })).toThrow(/LOG_LEVEL:/)
   })
+
+  it('defaults worker concurrency to one and bounds it', () => {
+    expect(loadConfig(validEnv).workerConcurrency).toBe(1)
+    expect(loadConfig({ ...validEnv, WORKER_CONCURRENCY: '4' }).workerConcurrency).toBe(4)
+    expect(() => loadConfig({ ...validEnv, WORKER_CONCURRENCY: '0' })).toThrow(
+      /WORKER_CONCURRENCY:/,
+    )
+    expect(() => loadConfig({ ...validEnv, WORKER_CONCURRENCY: '11' })).toThrow(
+      /WORKER_CONCURRENCY:/,
+    )
+  })
 })

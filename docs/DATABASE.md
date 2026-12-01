@@ -74,11 +74,21 @@ application when authentication is built (Phase 9); storing mixed case is not pr
 | `scanType`                  | enum      | required                                      |
 | `status`                    | enum      | default `PENDING`                             |
 | `startedAt` / `completedAt` | timestamp | nullable until the worker acts                |
+| `errorCode`                 | text      | nullable; stable failure code when `FAILED`   |
+| `error`                     | text      | nullable; bounded, client-safe message        |
+| `metadata`                  | jsonb     | nullable; per-type coverage for a report      |
 | `createdAt`                 | timestamp | default now                                   |
 
 **Owner rule:** `CHECK (("userId" IS NULL) <> ("guestId" IS NULL))` — exactly one is set. This is a
-database constraint, not only an application check, so seeds, scripts and future workers cannot
-create an ownerless scan.
+database constraint, not only an application check, so seeds, scripts and workers cannot create an
+ownerless scan.
+
+`errorCode` and `error` are written together by a failure transition and cleared when a scan is
+claimed for a retry; a completed scan keeps both `NULL`. `metadata` is typed JSONB discriminated by
+`kind` (`WEBSITE` or `GITHUB`) and validation lives in
+[`services/scan-records.ts`](../apps/api/src/services/scan-records.ts), not in the database, because
+the two scan types have different coverage shapes. An unrecognised shape is returned as `null` rather
+than breaking a report.
 
 Deleting a user deletes their scans (and, by cascade, detections and evidence). Guest scans have no
 user row.
@@ -180,14 +190,20 @@ rules are retired.
 ## Retention
 
 The blueprint requires scans and their evidence to be deleted after 30 days while global technology
-and fingerprint records are preserved. The schema supports this today:
+and fingerprint records are preserved. This is implemented in Phase 6:
 
 - `Scan.createdAt` is indexed for the sweep.
 - `Scan → Detection → Evidence` cascade, so deleting a scan removes exactly the per-scan data.
 - `Detection.technologyId` uses `RESTRICT`, so catalogue rows cannot be removed accidentally.
+- The worker registers a BullMQ job scheduler (`daily-retention`, `0 3 * * *`, server local time) that
+  calls `deleteScansOlderThan(now − 30 days)`. Registering the same scheduler id on every start is
+  idempotent.
+- The cutoff logic lives in `worker/retention.ts`; the query is a single `deleteMany`.
 
-The deletion job itself belongs to Phase 6, where scheduled work runs. No scheduler is invented in
-the database phase.
+Because the scheduler runs inside the worker, retention stops if no worker is running. That is a
+deliberate trade-off for Phase 6: it avoids a second scheduler process without pretending that
+housekeeping can run without a process to host it. See
+[`BACKGROUND.md`](BACKGROUND.md#retention).
 
 ## Migrations
 
@@ -205,6 +221,15 @@ ALTER TABLE "Scan" ADD CONSTRAINT "Scan_owner_exactly_one"
 
 ALTER TABLE "Detection" ADD CONSTRAINT "Detection_confidence_score_range"
   CHECK ("confidenceScore" BETWEEN 0 AND 100);
+```
+
+The Phase 6 migration is `20261129160133_scan_lifecycle`. It is additive and nullable, so it applies
+to an existing database without a backfill:
+
+```sql
+ALTER TABLE "Scan" ADD COLUMN "error" TEXT,
+ADD COLUMN "errorCode" TEXT,
+ADD COLUMN "metadata" JSONB;
 ```
 
 `prisma migrate dev` uses a shadow database to diff the schema. The local PostgreSQL user is a
@@ -253,6 +278,10 @@ Covered rules:
 - scan deletion cascades to detections and evidence while preserving the catalogue;
 - fingerprint deletion nulls evidence instead of deleting it;
 - a referenced technology cannot be deleted;
-- seeding twice produces the same counts and correct classification.
+- seeding twice produces the same counts and correct classification;
+- scan creation, owner-filtered reads and claim transitions (including refusing a failed scan);
+- idempotent completion replacing detections and evidence instead of duplicating them;
+- metadata persistence and a late failure not overwriting a completed report;
+- retention deleting only scans older than the cutoff and cascading their results.
 
 The tests never touch the development database.

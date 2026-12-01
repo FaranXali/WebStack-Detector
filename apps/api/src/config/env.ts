@@ -21,6 +21,11 @@ export interface AppConfig {
   logLevel: LogLevel
   /** Optional GitHub token for a higher API rate limit; null when unset. */
   githubToken: string | null
+  /**
+   * How many scans one worker processes at once. Kept low by default because
+   * anonymous GitHub access allows only 60 requests per hour.
+   */
+  workerConcurrency: number
   rateLimit: {
     windowMs: number
     max: number
@@ -63,6 +68,9 @@ const envSchema = z.object({
     }),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
+  // Bounded so a typo cannot start dozens of concurrent GitHub scans and
+  // exhaust the anonymous quota in one burst.
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(1),
 })
 
 export class ConfigError extends Error {
@@ -106,6 +114,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       .filter((origin) => origin.length > 0),
     logLevel: env.LOG_LEVEL,
     githubToken: env.GITHUB_TOKEN,
+    workerConcurrency: env.WORKER_CONCURRENCY,
     rateLimit: {
       windowMs: env.RATE_LIMIT_WINDOW_MS,
       max: env.RATE_LIMIT_MAX,

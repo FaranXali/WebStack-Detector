@@ -35,7 +35,7 @@ npm run db:migrate
 # 6. Load the technology catalogue (idempotent, safe to re-run)
 npm run db:seed
 
-# 7. Run the API and web client together
+# 7. Run the API, background worker and web client together
 npm run dev
 ```
 
@@ -74,6 +74,7 @@ current working directory. A `.env` at the repository root will not be picked up
 | `CORS_ORIGINS`                            | no       | `http://localhost:5173` | Comma-separated exact origins, no wildcards                                                         |
 | `LOG_LEVEL`                               | no       | `info`                  | `fatal` … `trace`                                                                                   |
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no       | `60000` / `120`         | Per client IP, all routes                                                                           |
+| `WORKER_CONCURRENCY`                      | no       | `1`                     | Scans one worker runs at once (1–10); keep low without a GitHub token                               |
 | `GITHUB_TOKEN`                            | no       | —                       | Public read-only token for the GitHub analyzer; raises the API limit from 60 to 5,000 requests/hour |
 
 Validation happens once at boot. An invalid or missing value makes the process exit with a list of
@@ -92,8 +93,9 @@ Never commit `apps/api/.env`. `.gitignore` excludes `.env` and every `.env.*` ex
 
 | Command                                        | Purpose                                              |
 | ---------------------------------------------- | ---------------------------------------------------- |
-| `npm run dev`                                  | API and web dev servers together                     |
+| `npm run dev`                                  | API, worker and web dev servers together             |
 | `npm run dev:api` / `npm run dev:web`          | One server at a time                                 |
+| `npm run dev:worker` / `start:worker`          | Background worker, watching or once                  |
 | `npm run typecheck`                            | TypeScript, all workspaces                           |
 | `npm run lint` / `npm run lint:fix`            | ESLint with type-aware rules                         |
 | `npm run format` / `npm run format:check`      | Prettier                                             |
@@ -245,6 +247,55 @@ To change analyzer behaviour:
 GitHub tests are fully offline: the transport is injected, so no token or network access is needed.
 `docs/GITHUB.md` documents the endpoints, selection budget, parsers, error mapping and limitations.
 
+## Background worker workflow
+
+```
+apps/api/src/worker/
+  index.ts      worker entry point: load env, start, exit non-zero on failure
+  run.ts        BullMQ adapter: concurrency, lock, events, retention, graceful shutdown
+  processor.ts  claim → scan → persist; permanent/transient failure classification
+  retention.ts  30-day cutoff used by the daily job
+apps/api/src/services/
+  queue.ts      lazy producer, job id = scan id, retry policy, retention scheduler
+  scans.ts      create/enqueue and owner-scoped report read
+  report-cache.ts 60-second cache key and TTL
+```
+
+Run the API and worker in separate terminals when debugging a scan:
+
+```powershell
+npm run dev:api
+npm run dev:worker
+```
+
+Create a scan and poll it:
+
+```powershell
+$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$scan = Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/scans `
+  -ContentType 'application/json' -Body '{"type":"WEBSITE","target":"https://nextjs.org"}' `
+  -WebSession $session
+
+Invoke-RestMethod -Uri ("http://localhost:3000" + $scan.statusUrl) -WebSession $session
+```
+
+`-WebSession` keeps the `stackscan_guest` cookie. Without it, `GET` returns `404` by design. The
+worker log prints `job completed` or `job failed` with the scan id.
+
+To change background behaviour:
+
+1. **Retry policy** lives in `services/queue.ts` (`attempts`, backoff) and `worker/processor.ts`
+   (`PERMANENT_CODES`). A new permanent error code belongs in that set with a test.
+2. **Concurrency** is `WORKER_CONCURRENCY`, bounded 1–10. Do not raise it without a GitHub token; the
+   anonymous quota is 60 requests/hour and one scan can use up to 42.
+3. **Retention** is `RETENTION_DAYS` and `retentionCutoff` in `worker/retention.ts`; the cron pattern
+   and scheduler id live in `services/queue.ts`.
+4. **Cache** is `REPORT_CACHE_TTL_SECONDS` in `services/report-cache.ts`. Keep the guest id in the
+   key; removing it would let one owner read another owner's cached report.
+
+The processor tests inject fake database and detection services, so they need neither Redis nor
+PostgreSQL. `docs/BACKGROUND.md` documents the state machine, retry table, cache and retention.
+
 ## Install scripts and npm 11
 
 npm 11 does not run package install scripts until they are explicitly approved. This project
@@ -278,6 +329,33 @@ error, and the System screen shows the same text. Typical messages:
 
 Check container health with `npm run services:status`. Both services should read `healthy`; the API
 becomes ready within a few seconds of the healthchecks passing.
+
+### A scan stays `PENDING`
+
+Nothing is consuming the queue. Start the worker (`npm run dev:worker`) and check its terminal. If the
+worker logs `worker connection error`, Redis is unreachable even though the API may still be ready.
+If the worker is running but idle, confirm both processes use the same `REDIS_URL`.
+
+A scan does not expire on its own; retention only removes scans after 30 days. A genuinely lost job can
+be re-enqueued by creating a new scan, because the API does not expose a replay endpoint.
+
+### `POST /api/v1/scans` returns `503 queue_unavailable`
+
+Redis is down or not accepting commands. The scan row is deliberately marked `FAILED` rather than left
+`PENDING`, so a client polling it gets a terminal answer instead of waiting forever. Start Redis
+(`npm run services:up`) and retry.
+
+### The worker exits immediately at boot
+
+It validates the same environment as the API. Read the printed configuration errors; the usual cause
+is running from the repository root without `apps/api/.env`, or an invalid `WORKER_CONCURRENCY`
+(outside 1–10). The worker does not start a web server, so no port conflict is involved.
+
+### BullMQ logs a connection error on every reconnect
+
+The API's queue producer attaches an `error` listener so ioredis failures do not become unhandled
+events; the actual consequence is reported by `POST /api/v1/scans` as `503`. The worker logs the same
+errors as `worker connection error`. Both stop once Redis is reachable.
 
 ### Docker is not installed or the daemon is not running
 
@@ -344,10 +422,11 @@ configuration error at boot.
 
 - **`api`** (Node): environment validation, health/readiness contracts, the error envelope, security
   headers, version drift, database error translation, the fingerprint engine, the website scanner
-  (URL policy, fetcher, extractor, scan) and the GitHub analyzer (URL parsing, transport, client,
-  file selection, extraction, end-to-end fixture repository). Route tests inject fake services
-  through `buildServer({ config, services })` and use `fastify.inject()` — no ports, no real
-  database, no GitHub token.
+  (URL policy, fetcher, extractor, scan), the GitHub analyzer (URL parsing, transport, client, file
+  selection, extraction, end-to-end fixture repository) and background processing (processor
+  classification, scan routes, cookies, metadata mapping). Route tests inject fake services through
+  `buildServer({ config, services })` and use `fastify.inject()` — no ports, no real database, no
+  Redis, no GitHub token.
 - **`web`** (jsdom, Testing Library): the shell landmarks, live dependency rendering, the
   unreachable state, and gateway failures. `fetch` is stubbed per test.
 
@@ -374,7 +453,11 @@ PostgreSQL can prove:
 - running the seed twice producing the same counts;
 - all 92 fingerprint rows surviving the JSONB round trip, validating, and loading with their
   technology;
-- a disabled rule staying disabled after a reseed, and a malformed row being reported as invalid.
+- a disabled rule staying disabled after a reseed, and a malformed row being reported as invalid;
+- scan lifecycle transitions: claim once, preserve the first start time, refuse a failed scan;
+- owner-filtered reads, idempotent completion that replaces detections, metadata persistence and a
+  late failure not overwriting a completed report;
+- 30-day retention deleting only old scans and cascading detections and evidence.
 
 Test files share one database, so `fileParallelism` is disabled and each test truncates all tables
 first. The tests exercise the migration SQL, not a schema pushed from the Prisma schema, which is why
@@ -390,7 +473,13 @@ they also catch a missing CHECK constraint.
   declared outside that selection is invisible, and very large repositories may report a truncated
   tree (see [`GITHUB.md`](GITHUB.md#known-limitations)).
 - Invalid rules are reported by the loader but not yet surfaced in an API or UI.
-- 30-day retention is supported by the schema and indexes; the deletion job arrives with scheduled
-  work in Phase 6.
+- Scan ownership is a guest cookie, not authentication: clearing it loses access, and there is no
+  cross-device history until Phase 9.
+- A queued or running scan cannot be cancelled, and a lost job is recovered by starting a new scan
+  rather than replaying the old one.
+- The worker and API are separate processes but there is no supervisor or container definition yet;
+  production orchestration belongs to Phase 11.
+- 30-day retention is implemented as a daily BullMQ job; it runs only while a worker is alive, so a
+  permanently stopped worker also stops deletion.
 - The web client has one screen and no router (Phase 7 adds product pages).
-- Realtime updates are not implemented; the System screen refreshes on demand.
+- Realtime updates are not implemented; scans are polled and the System screen refreshes on demand.

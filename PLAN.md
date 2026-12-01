@@ -10,9 +10,9 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | 2     | Database                                    | Complete                 |
 | 3     | Fingerprint engine                          | Complete                 |
 | 4     | Website scanner                             | Complete                 |
-| 5     | GitHub analyzer                             | **Complete**             |
-| 6     | Background processing                       | Next                     |
-| 7     | Frontend                                    | Not started              |
+| 5     | GitHub analyzer                             | Complete                 |
+| 6     | Background processing                       | **Complete**             |
+| 7     | Frontend                                    | Next                     |
 | 8     | Chrome extension                            | Not started              |
 | 9     | Authentication and reports                  | Not started              |
 | 10    | Testing and QA                              | Not started              |
@@ -237,3 +237,66 @@ and source files into the same normalized observations, and run them through the
 Private repositories, cloning, ZIP uploads, code execution, lockfile parsing, full source indexing,
 persisting scans or detections (Phase 6), report pages (Phase 7), authentication (Phase 9), and
 precision/recall measurement against a labelled corpus (Phase 10).
+
+---
+
+## Phase 6 - Background processing
+
+**Objective:** turn the synchronous scanners into a persisted, asynchronous scan lifecycle: the API
+accepts a scan, a worker performs it, and the owner polls a report that survives restarts.
+
+### Work items
+
+- [x] BullMQ queue with a lazy producer connection, a five-second enqueue deadline and job id = scan
+      id; the job payload carries only `{ scanId }`, so a queue entry cannot name an arbitrary target
+- [x] Separate worker process (`src/worker/`) with configurable `WORKER_CONCURRENCY` (1–10, default 1),
+      a 120-second lock, stall detection and SIGINT/SIGTERM shutdown that waits for the active scan
+- [x] Migration `20261129160133_scan_lifecycle`: `Scan.errorCode`, `Scan.error`, `Scan.metadata` JSONB
+- [x] Database lifecycle: `createScan`, owner-filtered `getScanForGuest`, `claimScan`,
+      transactional/idempotent `completeScan`, `failScan`, `deleteScansOlderThan`
+- [x] Typed persistence mapping: evidence without scoring weights/groups, discriminated coverage
+      metadata, Zod validation on read so an unknown JSON shape becomes `null`
+- [x] Processor that claims a scan, routes to the website or GitHub scanner, persists the result and
+      classifies failures as permanent or transient; three attempts with 5 s exponential backoff and
+      `UnrecoverableError` for permanent failures
+- [x] Guest ownership: 32-byte HttpOnly `stackscan_guest` cookie (SameSite=Lax, Secure in production,
+      one year); another guest's scan is `404 not_found`
+- [x] `POST /api/v1/scans` (202, `Location`, syntax-only validation, 10/min) and
+      `GET /api/v1/scans/:id` (ownership filter, `no-store`, `Retry-After: 2` while pending, 120/min)
+- [x] Redis report cache for terminal reports (60 s, owner-scoped key, invalidated by the worker,
+      fail-open with a one-second timeout)
+- [x] `queue_unavailable`: a failed enqueue marks the scan `FAILED` and returns `503` instead of
+      leaving a row that polls forever
+- [x] Daily retention scheduler at 03:00 that deletes scans older than 30 days; catalogue untouched
+- [x] Tests: processor classification and cache invalidation, scan routes and cookies, metadata
+      mapping, worker configuration, database lifecycle, ownership, idempotency and retention
+- [x] Documentation: `docs/BACKGROUND.md`, README, architecture, development, database, scanner and
+      GitHub cross-references
+
+### Acceptance criteria
+
+- [x] `POST /api/v1/scans` returns `202` with a status URL and a guest cookie, and persists a
+      `PENDING` row before enqueueing.
+- [x] `GET /api/v1/scans/:id` reports `PENDING`/`PROCESSING` with `Retry-After`, then `COMPLETED` or
+      `FAILED`; the report includes target, timestamps, metadata, detections and evidence.
+- [x] Another guest receives `404 not_found` for the same scan id, with no indication it exists.
+- [x] A completed scan is not reprocessed; a repeated completion replaces detections instead of
+      duplicating them; a late failure cannot overwrite a completed report.
+- [x] Permanent failures are stored and not retried; transient failures are retried up to three
+      attempts and stored on the final one.
+- [x] A Redis outage during enqueue returns `503 queue_unavailable` and leaves a visible `FAILED` scan.
+- [x] Terminal reports are cached for 60 s under an owner-scoped key and invalidated when the worker
+      finishes.
+- [x] The daily retention job deletes scans older than 30 days and cascades detections and evidence.
+- [x] `npm test` passes with no infrastructure (398 tests); `npm run test:db` passes (24 tests).
+- [x] `npm run typecheck`, `npm run lint` and `npm run format:check` pass.
+- [x] Manual verification with PostgreSQL, Redis, API and worker running: - `https://nextjs.org` completed in 664 ms with Tailwind CSS (MEDIUM) and Next.js (LOW); - `https://github.com/vercel/nextjs-subscription-payments` completed in 2.9 s with Tailwind CSS
+      (HIGH), Next.js 14.2.3 and React, 24 files analyzed and 35 skipped; - `https://does-not-exist-stackscan.invalid` failed with `host_not_found`; the worker logged
+      `UnrecoverableError` and did not retry; - PostgreSQL held the expected detections, evidence and metadata; Redis held the report cache
+      keys and the `daily-retention` scheduler.
+
+### Explicitly out of scope in Phase 6
+
+Authentication and account-owned scans (Phase 9), scan cancellation, priority or per-user queues,
+realtime push (polling only), UI for scans and reports (Phase 7), production deployment and metrics
+(Phase 11), and public shareable reports.

@@ -6,41 +6,45 @@ not exist yet.
 
 ## Shape
 
-A modular monolith. One deployable API process plus one web client, with a shared TypeScript
-workspace. The blueprint explicitly rejects microservices: the boundaries below are enforced by
-module layout and review, not by network hops.
+A modular monolith. Two deployable Node processes — the HTTP API and the background worker — plus a
+web client, all sharing one TypeScript workspace and one PostgreSQL database. The blueprint explicitly
+rejects microservices: the boundaries below are enforced by module layout and review, not by network
+hops. The worker is a separate _process_ for operational isolation (a long scan must not compete with
+request handling), not a separate service with its own contract.
 
 ```
                    ┌──────────────┐        ┌──────────────────┐
    browser ───────▶│  apps/web    │───────▶│    apps/api      │
                    │  (React/Vite)│  HTTP  │   (Fastify)      │
-                   └──────────────┘        └───────┬──────────┘
-                                                   │
-                         ┌─────────────────────────┼─────────────────────┐
-                         ▼                         ▼                     ▼
-                  ┌────────────┐           ┌──────────────┐      ┌──────────────┐
-                  │ PostgreSQL │◀──Prisma──│  API layer   │      │    Redis     │
-                  │            │           │  + services  │      │  (BullMQ)    │
-                  └────────────┘           └──────┬───────┘      └──────────────┘
-                                                  │
-                                           ┌──────▼────────┐
-                                           │ fingerprint   │
-                                           │   engine      │
-                                           └───────────────┘
+                   └──────────────┘        └───┬──────────┬───┘
+                                               │          │ enqueue
+                                  ┌────────────▼──┐   ┌───▼──────────┐
+                                  │  PostgreSQL   │   │    Redis     │
+                                  │               │   │   (BullMQ)   │
+                                  └───────▲───────┘   └───┬──────────┘
+                                          │               │ dequeue
+                                  ┌───────┴───────────────▼───┐
+                                  │  apps/api worker process  │
+                                  │  scanner + fingerprint    │
+                                  └───────────────────────────┘
 ```
+
+Both processes run the same scanner and engine code. The API never performs a scan; the worker never
+serves HTTP.
 
 ## Workspaces
 
-| Workspace         | Responsibility                                         | Must not                                                       |
-| ----------------- | ------------------------------------------------------ | -------------------------------------------------------------- |
-| `apps/api`        | HTTP transport, validation, persistence, orchestration | Contain UI code                                                |
-| `apps/web`        | Presentation, client state, design system              | Talk to PostgreSQL or Redis directly                           |
-| `packages/shared` | Contracts and types used by more than one workspace    | Contain runtime dependencies on Node-only or browser-only APIs |
+| Workspace         | Responsibility                                                 | Must not                                                       |
+| ----------------- | -------------------------------------------------------------- | -------------------------------------------------------------- |
+| `apps/api`        | HTTP transport, queue producer, worker, persistence, detection | Contain UI code                                                |
+| `apps/web`        | Presentation, client state, design system                      | Talk to PostgreSQL or Redis directly                           |
+| `packages/shared` | Contracts and types used by more than one workspace            | Contain runtime dependencies on Node-only or browser-only APIs |
 
 The fingerprint engine is a module inside `apps/api` (`src/fingerprint/`), not a separate workspace.
-Both scanners will live in the same process, so a package boundary would add build complexity without
-adding isolation. The purity property is enforced instead by an ESLint `no-restricted-imports` block
-that rejects Fastify, Prisma, Redis, BullMQ and `node:fs`/`node:http` inside that directory.
+The API and the worker are two entry points into the same workspace, so a package boundary would add
+build complexity without adding isolation. The purity property is enforced instead by an ESLint
+`no-restricted-imports` block that rejects Fastify, Prisma, Redis, BullMQ and `node:fs`/`node:http`
+inside that directory.
 
 ## Dependency rules
 
@@ -60,22 +64,28 @@ analyzer must share a single detection engine, and that engine must not depend o
 If a proposed change needs to break rule 2, the design is wrong: move the I/O into the scanner and
 pass the result across the observation boundary.
 
-## Request lifecycle (target design)
+## Request lifecycle
 
-1. `POST /api/v1/scans` validates the target with Zod and applies rate limits.
-2. A `Scan` row is persisted in `pending` state.
-3. A BullMQ job is enqueued with the scan id (Phase 6).
-4. A worker runs the appropriate scanner, which produces normalized evidence.
+1. `POST /api/v1/scans` validates the target syntax with Zod, issues or reuses the guest cookie and
+   applies the stricter 10/minute rate limit.
+2. A `Scan` row is persisted as `PENDING`, owned by that guest.
+3. A BullMQ job is enqueued with only the scan id as its payload and as its job id.
+4. The worker claims the scan (`PENDING → PROCESSING`) and runs the appropriate scanner, which
+   produces normalized evidence. The claim is the idempotency guard: a completed or failed scan is
+   never reprocessed.
 5. The fingerprint engine evaluates fingerprints against that evidence.
-6. Detections and evidence rows are written; the scan moves to `completed` or `failed`.
-7. The client polls scan status and renders the report.
+6. Detections, evidence and coverage metadata are written in one transaction; the scan moves to
+   `COMPLETED` or, after a classified failure, `FAILED`.
+7. The client polls `GET /api/v1/scans/:id` and renders the report.
 
-Scans are stateless from the API's point of view: the API creates work, workers perform it.
+Scans are stateless from the API's point of view: the API creates work, the worker performs it, and
+PostgreSQL is the only source of truth. Redis holds the queue and a 60-second read-through cache; a
+Redis flush loses no reports.
 
-Until Phase 6 exists, `POST /api/v1/preview/website` and `POST /api/v1/preview/github` take a
-shorter path: validate, scan, detect, respond. Nothing is persisted, so a preview cannot leave a
-half-written scan behind, and the same scanner function is what the worker will call later. Both
-routes share one `services/detection.ts` instance, so they also share the cached compiled engine.
+The synchronous preview routes (`POST /api/v1/preview/website`, `POST /api/v1/preview/github`) remain
+as a shorter path for a single, unpersisted scan: validate, scan, detect, respond. They share the same
+`services/detection.ts` instance and cached compiled engine as the worker, so preview and queued
+results cannot drift apart.
 
 ## Evidence is the boundary
 
@@ -150,6 +160,51 @@ presented as a complete one.
 [`GITHUB.md`](GITHUB.md) documents the API endpoints, file-selection budget, every parser, the secret
 handling rules and the limitations (no clone, tree truncation, anonymous quota).
 
+## Background processing (Phase 6)
+
+The phase adds a lifecycle, not a second detection path. Responsibilities are split so each one has a
+single owner:
+
+1. `routes/scans.ts` is transport only: strict body validation, syntax-only target canonicalisation,
+   guest cookie issuance, rate limits and status codes. It never touches BullMQ or Prisma directly.
+2. `services/scans.ts` orchestrates create and read. On create it persists, enqueues, and — if the
+   enqueue fails — records `queue_unavailable` and throws a `503`. On read it serves a cached terminal
+   report or falls back to PostgreSQL.
+3. `services/queue.ts` owns the producer. The connection is lazy, has a five-second enqueue deadline
+   and `enableOfflineQueue: false`, so a Redis outage fails fast instead of hanging a request. The
+   job id is the scan id, which makes duplicate enqueues idempotent at the queue level.
+4. `worker/processor.ts` owns one job: claim, run the scanner, persist, classify failure. It depends
+   on service interfaces, not on BullMQ, so it is testable without Redis.
+5. `worker/run.ts` is the adapter: BullMQ worker, concurrency, lock and stall settings, event logging,
+   retention registration and graceful shutdown. It maps `PermanentScanError` to
+   `UnrecoverableError`, which is the only place that knows BullMQ exists.
+6. `worker/retention.ts` owns the 30-day cutoff; `services/database.ts` owns every state transition.
+
+```text
+routes/scans.ts ──▶ services/scans.ts ──▶ services/database.ts (PENDING)
+                            │
+                            └──▶ services/queue.ts ──▶ Redis
+                                                          │
+worker/run.ts ──▶ worker/processor.ts ──▶ services/database.ts (claim / complete / fail)
+                            │
+                            └──▶ services/detection.ts ──▶ scanner ──▶ engine
+```
+
+Three properties are worth calling out because they are easy to get wrong:
+
+- **The job carries only `{ scanId }`.** The target is read from PostgreSQL by the worker. A tampered
+  queue entry cannot make the worker fetch an arbitrary URL, and a changed target is re-validated by
+  the scanner anyway.
+- **Completion is transactional and idempotent.** Detections for the scan are deleted and rewritten
+  in one transaction with the status change, so a redelivered job replaces a result instead of
+  duplicating rows.
+- **Failure classification happens before retrying.** Input errors, missing repositories and GitHub
+  quota exhaustion are permanent; network and server errors are transient. Retrying a permanent error
+  three times would only delay an inevitable failure and waste the shared GitHub quota.
+
+[`BACKGROUND.md`](BACKGROUND.md) documents the endpoints, cookie, state machine, retry table, cache
+key, retention schedule and limitations.
+
 ## Data model
 
 The relational model is documented in [`DATABASE.md`](DATABASE.md). Three properties matter at the
@@ -178,16 +233,17 @@ apps/api
   vitest.db.config.ts separate project so unit tests need no infrastructure
 
 apps/api/src
-  index.ts            process lifecycle: load env → build → listen → graceful shutdown
+  index.ts            API lifecycle: load env → build → listen → graceful shutdown
   server.ts           buildServer(): plugins + routes, no listening (testable)
   config/env.ts       Zod-validated environment, fails fast and loudly
   plugins/            cross-cutting Fastify plugins: security, error handling
   fingerprint/        pure engine: schema, normalize, matcher, confidence, version, catalogue
   scanner/website/    URL policy, pinned fetcher, HTML extraction and scan orchestration
   scanner/github/     repository URL policy, REST client, file selection, extraction and scan
-  services/           database (Prisma), redis, rule loading, detection service, probes
-  routes/             health, /api/v1 system, website preview and GitHub preview
-  lib/                timeouts, error normalization, URL redaction
+  worker/             job processor, BullMQ adapter, retention; own entry point and process
+  services/           database, queue producer, scans, report cache, redis, detection, probes
+  routes/             health, /api/v1 system, previews, scan create/poll
+  lib/                timeouts, errors, guest cookie, logging, URL redaction
   types/              Fastify decorator declarations
   generated/prisma    Prisma 7 output, generated, never edited, gitignored
 
@@ -202,24 +258,30 @@ apps/web/src
 
 ## Notable decisions
 
-| Decision                                                  | Reason                                                                                                                              |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Liveness and readiness are separate endpoints             | Liveness must not fail because a dependency blipped; readiness is where dependency truth belongs                                    |
-| `buildServer()` separate from `listen()`                  | Tests use `fastify.inject()` — no ports, no flaky sockets                                                                           |
-| Prisma 7 `prisma-client` generator with explicit output   | Prisma 7 emits TypeScript into the repository and requires a driver adapter; implicit `node_modules` generation no longer applies   |
-| Design tokens in CSS `@theme` (Tailwind 4)                | One file owns the visual language, so consistency does not depend on discipline                                                     |
-| TypeScript pinned to 5.9.x                                | `typescript-eslint` does not yet support the TypeScript 7 compiler; type-aware linting is worth more than a newer compiler          |
-| Owner XOR and confidence range added as SQL constraints   | Prisma cannot express CHECK constraints, and the rules must hold for seeds, scripts and workers, not only API routes                |
-| Database tests are a separate Vitest project              | `npm test` stays infrastructure-free; `npm run test:db` exercises the real migration SQL against `stackscan_test`                   |
-| Seed is upsert-only and contains no scans                 | Repeatable in every environment, and no fabricated detection data can ever reach a report                                           |
-| Engine lives in `apps/api/src/fingerprint`, not a package | Both scanners run in the same process; ESLint enforces the purity boundary that a package boundary would only imply                 |
-| Rules are JSONB, validated twice                          | Validation at seed time catches authoring errors; validation at load time means one malformed row cannot break a scan               |
-| Per-rule fixtures are mandatory                           | The test walks the catalogue and fails on a rule without a fixture, so "supported technology" cannot outrun tested detection        |
-| Data stores report no version                             | A client library's version is not the server's; reporting one as the other would fabricate a fact                                   |
-| Scanner resolves DNS and pins the address                 | Validating a hostname and then letting the connector resolve it again is the DNS-rebinding window; pinning closes it                |
-| Preview is stateless                                      | No scan lifecycle exists yet; persisting a preview would create orphan rows and imply history the product cannot show               |
-| Scanner result includes `warnings` and `resources`        | Coverage is part of the answer: a stylesheet that was skipped must be visible, not silently reduce the evidence                     |
-| GitHub analysis never clones                              | A clone is unbounded disk and network work on untrusted content; a bounded tree plus selected files keeps cost and risk predictable |
-| GitHub transport fixes the origin                         | The repository cannot influence the destination host; redirects are re-validated and limited to one same-host hop                   |
-| `.env` values are redacted before becoming evidence       | Repository content is untrusted, and a preview must not echo a credential into a response or a log                                  |
-| A GitHub rate limit aborts the scan                       | Returning partial detections would look complete; the caller gets an explicit `503` with the reset time instead                     |
+| Decision                                                  | Reason                                                                                                                                               |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Liveness and readiness are separate endpoints             | Liveness must not fail because a dependency blipped; readiness is where dependency truth belongs                                                     |
+| `buildServer()` separate from `listen()`                  | Tests use `fastify.inject()` — no ports, no flaky sockets                                                                                            |
+| Prisma 7 `prisma-client` generator with explicit output   | Prisma 7 emits TypeScript into the repository and requires a driver adapter; implicit `node_modules` generation no longer applies                    |
+| Design tokens in CSS `@theme` (Tailwind 4)                | One file owns the visual language, so consistency does not depend on discipline                                                                      |
+| TypeScript pinned to 5.9.x                                | `typescript-eslint` does not yet support the TypeScript 7 compiler; type-aware linting is worth more than a newer compiler                           |
+| Owner XOR and confidence range added as SQL constraints   | Prisma cannot express CHECK constraints, and the rules must hold for seeds, scripts and workers, not only API routes                                 |
+| Database tests are a separate Vitest project              | `npm test` stays infrastructure-free; `npm run test:db` exercises the real migration SQL against `stackscan_test`                                    |
+| Seed is upsert-only and contains no scans                 | Repeatable in every environment, and no fabricated detection data can ever reach a report                                                            |
+| Engine lives in `apps/api/src/fingerprint`, not a package | The API previews and the worker consume it in one workspace; ESLint enforces the purity boundary that a package boundary would only imply            |
+| Rules are JSONB, validated twice                          | Validation at seed time catches authoring errors; validation at load time means one malformed row cannot break a scan                                |
+| Per-rule fixtures are mandatory                           | The test walks the catalogue and fails on a rule without a fixture, so "supported technology" cannot outrun tested detection                         |
+| Data stores report no version                             | A client library's version is not the server's; reporting one as the other would fabricate a fact                                                    |
+| Scanner resolves DNS and pins the address                 | Validating a hostname and then letting the connector resolve it again is the DNS-rebinding window; pinning closes it                                 |
+| Preview is stateless                                      | A preview is a one-off answer; persisting it would create history the user did not ask for. Persisted scans have their own endpoints                 |
+| Scanner result includes `warnings` and `resources`        | Coverage is part of the answer: a stylesheet that was skipped must be visible, not silently reduce the evidence                                      |
+| GitHub analysis never clones                              | A clone is unbounded disk and network work on untrusted content; a bounded tree plus selected files keeps cost and risk predictable                  |
+| GitHub transport fixes the origin                         | The repository cannot influence the destination host; redirects are re-validated and limited to one same-host hop                                    |
+| `.env` values are redacted before becoming evidence       | Repository content is untrusted, and a preview must not echo a credential into a response or a log                                                   |
+| A GitHub rate limit aborts the scan                       | Returning partial detections would look complete; the caller gets an explicit `503` with the reset time instead                                      |
+| Worker is a separate process from the API                 | A scan can take tens of seconds; keeping it out of request handling means one slow target cannot starve the API, and the queue survives API restarts |
+| A job carries only the scan id                            | Queue payloads are not a trusted target; the worker re-reads the row and the scanner re-validates the address at connection time                     |
+| Permanent failures become `UnrecoverableError`            | Retrying invalid input or an exhausted GitHub window burns quota and delays a known outcome                                                          |
+| Completion rewrites detections in a transaction           | BullMQ is at-least-once; replacing the result makes a redelivery idempotent instead of duplicating evidence                                          |
+| Report cache key includes the guest id                    | A cached report must never cross owners, even if a scan id leaks                                                                                     |
+| Retention is a BullMQ job scheduler                       | No extra cron process; re-registering the same scheduler id on every worker start is idempotent                                                      |

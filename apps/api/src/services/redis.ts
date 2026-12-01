@@ -5,9 +5,17 @@ import { toErrorMessage } from '../lib/errors'
 import { formatEndpoint } from '../lib/urls'
 
 const PROBE_TIMEOUT_MS = 2000
+const CACHE_TIMEOUT_MS = 1000
 
 export interface RedisService {
   probe(): Promise<ProbeResult>
+  /**
+   * Cache reads and writes fail open: a report must still be served from
+   * PostgreSQL when Redis is unavailable. None of these throw.
+   */
+  getJson<T>(key: string): Promise<T | null>
+  setJson(key: string, value: unknown, ttlSeconds: number): Promise<void>
+  del(key: string): Promise<void>
   close(): Promise<void>
 }
 
@@ -66,6 +74,45 @@ export function createRedisService(url: string): RedisService {
           detail: 'PING',
           error: describeRedisError(error, endpoint),
         }
+      }
+    },
+
+    async getJson<T>(key: string): Promise<T | null> {
+      try {
+        if (client.status === 'end') return null
+        if (client.status === 'wait') await client.connect()
+
+        const raw = await withTimeout(client.get(key), CACHE_TIMEOUT_MS, 'redis cache read')
+        return raw === null ? null : (JSON.parse(raw) as T)
+      } catch {
+        // Fail open: PostgreSQL is authoritative.
+        return null
+      }
+    },
+
+    async setJson(key: string, value: unknown, ttlSeconds: number): Promise<void> {
+      try {
+        if (client.status === 'end') return
+        if (client.status === 'wait') await client.connect()
+
+        await withTimeout(
+          client.set(key, JSON.stringify(value), 'EX', ttlSeconds),
+          CACHE_TIMEOUT_MS,
+          'redis cache write',
+        )
+      } catch {
+        // Fail open: a missing cache entry only costs a database read.
+      }
+    },
+
+    async del(key: string): Promise<void> {
+      try {
+        if (client.status === 'end') return
+        if (client.status === 'wait') await client.connect()
+
+        await withTimeout(client.del(key), CACHE_TIMEOUT_MS, 'redis cache delete')
+      } catch {
+        // Fail open: stale entries expire on their own.
       }
     },
 
