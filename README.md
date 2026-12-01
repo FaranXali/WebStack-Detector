@@ -10,8 +10,9 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 6 complete - background processing.** Scans are now persisted and processed asynchronously by
-a BullMQ worker, and the owner polls a report that survives restarts. Current capabilities:
+**Phase 7 complete - frontend.** The web client is now a real product surface: a landing page with the
+scan form, live progress, reports with expandable evidence and coverage, guest history, and the System
+screen, all on the persisted scan API. Current capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
 - Fastify API with environment validation, security headers, CORS and rate limiting.
@@ -30,16 +31,18 @@ a BullMQ worker, and the owner polls a report that survives restarts. Current ca
   same scanners, and `GET /api/v1/scans/:id` polls a report with detections, evidence and coverage.
 - Guest ownership by HttpOnly cookie, three retries with exponential backoff, permanent-failure
   short-circuiting, a 60-second report cache and a daily 30-day retention job.
+- A routed React client: landing and scan form, cursor-paginated history, polling progress without
+  fabricated percentages, technology reports with expandable evidence, coverage metadata and warnings,
+  and a responsive rail-to-bar layout.
 - Database integration tests against a separate `stackscan_test` database.
 - Local PostgreSQL and Redis via Docker Compose.
-- A design-token layer and one real screen: the System status page.
 
 See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.md) for the schema,
 [`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) for the detection model,
 [`docs/SCANNER.md`](docs/SCANNER.md) for the website scanner's security model and limits,
 [`docs/GITHUB.md`](docs/GITHUB.md) for the GitHub analyzer's API usage, file selection and
-redaction, and [`docs/BACKGROUND.md`](docs/BACKGROUND.md) for the scan lifecycle, retries, cache and
-retention.
+redaction, [`docs/BACKGROUND.md`](docs/BACKGROUND.md) for the scan lifecycle, retries, cache and
+retention, and [`docs/FRONTEND.md`](docs/FRONTEND.md) for routes, client data flow and design rules.
 
 ## Requirements
 
@@ -72,6 +75,9 @@ npm run dev
 - Web app: http://localhost:5173
 - API: http://localhost:3000
 - Health: http://localhost:3000/health · Readiness: http://localhost:3000/health/ready
+
+Open the web app, enter a website or public repository URL, and the report opens at `/scans/:id`.
+`/history` lists the scans created in that browser; `/system` shows live dependency state.
 
 Scan a public page or a public repository as a persisted job. Keep the cookie: it owns the scan.
 
@@ -136,6 +142,7 @@ docs              Blueprint, architecture, development notes
 - [`docs/SCANNER.md`](docs/SCANNER.md) - website scanner endpoint, SSRF model, limits, evidence mapping
 - [`docs/GITHUB.md`](docs/GITHUB.md) - GitHub analyzer endpoint, API usage, file selection, redaction
 - [`docs/BACKGROUND.md`](docs/BACKGROUND.md) - scan lifecycle, queue, retries, ownership, cache, retention
+- [`docs/FRONTEND.md`](docs/FRONTEND.md) - routes, client data flow, polling rules, design system, tests
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) - environment variables, commands, troubleshooting
 
 ## Scope

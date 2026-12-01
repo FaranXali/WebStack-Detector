@@ -28,6 +28,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('System screen', () => {
   beforeEach(() => {
+    window.history.replaceState({}, '', '/system')
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve(jsonResponse(overview))),
@@ -36,6 +37,7 @@ describe('System screen', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    window.history.replaceState({}, '', '/')
   })
 
   it('renders the shell landmarks and the page heading', async () => {

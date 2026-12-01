@@ -205,6 +205,34 @@ Three properties are worth calling out because they are easy to get wrong:
 [`BACKGROUND.md`](BACKGROUND.md) documents the endpoints, cookie, state machine, retry table, cache
 key, retention schedule and limitations.
 
+## Frontend (Phase 7)
+
+The web client is a router plus small screen-level hooks over the same HTTP contracts:
+
+```text
+BrowserRouter
+  └─ AppShell ── Rail (desktop) / WorkspaceNav (mobile)
+       ├─ /            HomePage     ── ScanForm, useScanHistory(5)
+       ├─ /history     HistoryPage  ── useScanHistory(20), cursor paging
+       ├─ /scans/:id   ScanReportPage ── useScanReport(id), chained polling
+       ├─ /system      SystemPage   ── useSystemOverview
+       └─ *            NotFoundPage
+```
+
+Four properties keep it from becoming a second source of truth:
+
+- **The server owns state.** There is no client store and no optimistic scan result. Creating a scan
+  returns an id; the report is whatever `GET /api/v1/scans/:id` says next.
+- **Polling is a chained timeout.** A new request is scheduled only after the previous one settles,
+  `PENDING`/`PROCESSING` poll every two seconds, and terminal states stop. Progress is the status and
+  elapsed time, never an invented percentage.
+- **History is cursor-paginated.** `GET /api/v1/scans` returns summaries and a `nextCursor`; the client
+  appends pages, so a new scan cannot shift an offset.
+- **The design system is one token file.** `styles/globals.css` defines every surface, hairline, text
+  tone and status colour. Components compose those utilities; they do not invent colours.
+
+`docs/FRONTEND.md` documents routes, report rules, accessibility, tests and limitations.
+
 ## Data model
 
 The relational model is documented in [`DATABASE.md`](DATABASE.md). Three properties matter at the
@@ -242,18 +270,20 @@ apps/api/src
   scanner/github/     repository URL policy, REST client, file selection, extraction and scan
   worker/             job processor, BullMQ adapter, retention; own entry point and process
   services/           database, queue producer, scans, report cache, redis, detection, probes
-  routes/             health, /api/v1 system, previews, scan create/poll
+  routes/             health, /api/v1 system, previews, scan create/list/poll
   lib/                timeouts, errors, guest cookie, logging, URL redaction
   types/              Fastify decorator declarations
   generated/prisma    Prisma 7 output, generated, never edited, gitignored
 
 apps/web/src
-  app/                composition root
-  components/layout   application shell and page chrome
+  app/                router: landing, history, report, system, not found
+  components/layout   shell, rail, mobile navigation, page header
   components/ui       design-system primitives
+  features/home       landing page and scan form
+  features/scans      history, report, evidence, coverage, status badge, polling hooks
   features/system     the System status screen
   styles/globals.css  Tailwind entry and the design tokens (@theme)
-  lib/                API client, formatting helpers
+  lib/                API client, formatting helpers, document title
 ```
 
 ## Notable decisions
@@ -285,3 +315,8 @@ apps/web/src
 | Completion rewrites detections in a transaction           | BullMQ is at-least-once; replacing the result makes a redelivery idempotent instead of duplicating evidence                                          |
 | Report cache key includes the guest id                    | A cached report must never cross owners, even if a scan id leaks                                                                                     |
 | Retention is a BullMQ job scheduler                       | No extra cron process; re-registering the same scheduler id on every worker start is idempotent                                                      |
+| Router dependency instead of a hand-rolled history API    | Back/forward, deep links and active navigation are browser behaviour; reproducing them badly is more code than one small dependency                  |
+| No client-side data store                                 | Reports are server truth; a cache would need invalidation rules for a lifecycle the worker already owns                                              |
+| Polling instead of websockets                             | A scan emits one terminal state after seconds; a socket adds a second transport and reconnect logic for no information the poll lacks                |
+| History is a separate summary endpoint                    | A history row needs a count, not detections; returning full reports would make the list page read evidence it never displays                         |
+| No optimistic "scan created" row                          | The list is fetched from the database, so it cannot show a scan the API rejected or a count that later disagrees with the report                     |

@@ -1,6 +1,6 @@
 import type { ScanReport, ScanStatus, ScanType } from '@stackscan/shared'
 import { AppError } from '../lib/errors'
-import type { DatabaseService } from './database'
+import type { DatabaseService, ListScansOptions, ScanPage } from './database'
 import type { ScanQueueService } from './queue'
 import { REPORT_CACHE_TTL_SECONDS, reportCacheKey } from './report-cache'
 import type { RedisService } from './redis'
@@ -28,10 +28,15 @@ export interface ScanService {
    * The two cases are deliberately indistinguishable.
    */
   get(id: string, guestId: string): Promise<ScanReport | null>
+  /** Newest-first history for one guest. */
+  list(guestId: string, options: ListScansOptions): Promise<ScanPage>
 }
 
 export interface ScanServiceDependencies {
-  database: Pick<DatabaseService, 'createScan' | 'failScan' | 'getScanForGuest'>
+  database: Pick<
+    DatabaseService,
+    'createScan' | 'failScan' | 'getScanForGuest' | 'listScansForGuest'
+  >
   queue: Pick<ScanQueueService, 'enqueue'>
   cache: Pick<RedisService, 'getJson' | 'setJson'>
 }
@@ -90,6 +95,12 @@ export function createScanService({
       }
 
       return report
+    },
+
+    async list(guestId: string, options: ListScansOptions): Promise<ScanPage> {
+      // History is deliberately uncached: a new scan, or a scan finishing,
+      // must be visible on the next request.
+      return database.listScansForGuest(guestId, options)
     },
   }
 }

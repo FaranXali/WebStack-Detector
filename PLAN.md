@@ -11,8 +11,8 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | 3     | Fingerprint engine                          | Complete                 |
 | 4     | Website scanner                             | Complete                 |
 | 5     | GitHub analyzer                             | Complete                 |
-| 6     | Background processing                       | **Complete**             |
-| 7     | Frontend                                    | Next                     |
+| 6     | Background processing                       | Complete                 |
+| 7     | Frontend                                    | **Complete**             |
 | 8     | Chrome extension                            | Not started              |
 | 9     | Authentication and reports                  | Not started              |
 | 10    | Testing and QA                              | Not started              |
@@ -300,3 +300,66 @@ accepts a scan, a worker performs it, and the owner polls a report that survives
 Authentication and account-owned scans (Phase 9), scan cancellation, priority or per-user queues,
 realtime push (polling only), UI for scans and reports (Phase 7), production deployment and metrics
 (Phase 11), and public shareable reports.
+
+---
+
+## Phase 7 - Frontend
+
+**Objective:** turn the persisted scan API into a real product surface: a landing page that starts a
+scan, a report that shows detections and their evidence, guest history, and navigation that behaves
+like a browser application rather than a single page.
+
+### Work items
+
+- [x] `GET /api/v1/scans?limit=&cursor=`: guest-scoped history with strict query validation, a stable
+      `(createdAt desc, id desc)` order, an id cursor and `nextCursor`, summaries with detection counts
+      and failure codes, `Cache-Control: no-store`, and an empty page when no cookie exists
+- [x] Composite index `Scan(guestId, createdAt)` replacing the single-column guest index, in migration
+      `20261201141950_scan_history_index`
+- [x] `ScanService.list` and `listScansForGuest`; history deliberately bypasses the Redis report cache
+- [x] `react-router-dom` 7 with `BrowserRouter`, a route table and an `AppShell` that renders an
+      `Outlet`
+- [x] Navigation: desktop rail and mobile bar sharing three destinations (Scan, History, System) with
+      active state and a skip link
+- [x] Typed API client (`createScan`, `getScan`, `listScans`, `fetchSystemOverview`), `ApiRequestError`
+      and gateway-aware error messages
+- [x] Landing page with the scan form (website or public repository), target validation feedback,
+      five recent guest scans and a factual coverage summary
+- [x] Report page: status band, live elapsed time, polling without invented percentages, detections
+      with version, confidence word/score, expandable evidence, coverage metadata, warnings, timeline
+      and an explicit failure state
+- [x] History page: 20-row pages with a cursor-backed “Load more”, refresh, empty state and a link to
+      the scan form
+- [x] Not-found route, per-page document titles and route-level retry behaviour
+- [x] Web tests in jsdom: routing, form request/error, report states, evidence expansion, coverage
+      warnings, GitHub coverage, failure rendering, 404, history pagination and the empty state
+- [x] Documentation: `docs/FRONTEND.md`; README, architecture, development, database and background
+      updates
+
+### Acceptance criteria
+
+- [x] Submitting the form creates a scan, navigates to `/scans/:id`, and the report leaves `PENDING`
+      for a terminal state without a page reload.
+- [x] A completed report lists each technology with its version (or an explicit “not identified”),
+      confidence word and score, and the exact evidence that produced it.
+- [x] A failed scan renders its stored code and message; it is never shown as an empty success.
+- [x] A scan owned by another browser, or a deleted scan, returns `404` and the page explains it
+      without pretending to be pending.
+- [x] History lists only this guest's scans, newest first, and pages with a cursor rather than an
+      offset.
+- [x] The layout is responsive, keyboard navigable, and colour is never the only status signal.
+- [x] `npm test` passes with no infrastructure (415 tests); `npm run test:db` passes (29 tests).
+- [x] `npm run typecheck`, `npm run lint` and `npm run format:check` pass.
+- [x] Manual verification in a browser: `https://nextjs.org` completed in 739 ms with Tailwind CSS
+      (MEDIUM 40/100) and Next.js (LOW 25/100), 24 scripts and 4/4 stylesheets inspected; opening the
+      evidence disclosure showed the matched CSS source; `/history` listed the scan with
+      “2 technologies · just now”; `/system` reported 2/2 dependencies up; a GitHub scan rendered the
+      stored `GITHUB_RATE_LIMITED` failure and its reset time correctly.
+
+### Explicitly out of scope in Phase 7
+
+Authentication, accounts and account-owned history (Phase 9), PDF export and public shareable reports
+(Phase 9), realtime push or websockets, history that updates itself while a scan runs, dark/light theme
+switching, and Chrome extension entry points (Phase 8). GitHub success-path UI verification was blocked
+during this phase by the anonymous GitHub quota; that path is covered by jsdom tests and was verified
+against the API in Phase 6.

@@ -187,3 +187,23 @@ export interface ScanReport {
   error: ScanFailure | null
   detections: PersistedDetection[]
 }
+
+/** One row in the scan history. Deliberately smaller than a full report. */
+export interface ScanSummary {
+  id: string
+  type: ScanType
+  status: ScanStatus
+  target: string
+  createdAt: string
+  completedAt: string | null
+  /** Number of technologies found; always 0 until the scan completes. */
+  detectionCount: number
+  /** Set only for terminal failures. */
+  errorCode: string | null
+}
+
+export interface ScanListResponse {
+  scans: ScanSummary[]
+  /** Pass as `cursor` to fetch the next page; null on the last page. */
+  nextCursor: string | null
+}

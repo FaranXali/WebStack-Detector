@@ -1,4 +1,9 @@
-import { API_PREFIX, type CreateScanResponse, type ScanReport } from '@stackscan/shared'
+import {
+  API_PREFIX,
+  type CreateScanResponse,
+  type ScanListResponse,
+  type ScanReport,
+} from '@stackscan/shared'
 import type { FastifyPluginCallback } from 'fastify'
 import { z } from 'zod'
 import { AppError } from '../lib/errors'
@@ -25,6 +30,14 @@ const createScanBodySchema = z.strictObject({
 })
 
 const scanIdSchema = z.string().min(1).max(64)
+
+/** History page size. Small enough that a page is always quick to render. */
+const DEFAULT_HISTORY_LIMIT = 20
+
+const listScansQuerySchema = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(50).default(DEFAULT_HISTORY_LIMIT),
+  cursor: z.string().min(1).max(64).optional(),
+})
 
 /** Scanning is expensive and uses a shared GitHub quota. */
 const CREATE_SCAN_RATE_LIMIT = { max: 10, timeWindow: 60_000 }
@@ -87,6 +100,36 @@ export const scanRoutes: FastifyPluginCallback = (app) => {
         .header('Location', body.statusUrl)
         .header('Cache-Control', 'no-store')
         .send(body)
+    },
+  )
+
+  app.get(
+    '/scans',
+    { config: { rateLimit: READ_SCAN_RATE_LIMIT } },
+    async (request, reply): Promise<ScanListResponse> => {
+      const query = listScansQuerySchema.safeParse(request.query)
+
+      if (!query.success) {
+        throw new AppError(
+          'invalid_request',
+          'Provide a "limit" between 1 and 50 and, optionally, a "cursor" from a previous page.',
+          400,
+        )
+      }
+
+      reply.header('Cache-Control', 'no-store')
+
+      // No cookie means no history yet: an empty page is a truthful answer and
+      // avoids creating a cookie just to render an empty state.
+      const guestId = request.cookies[GUEST_COOKIE_NAME]
+      if (!isValidGuestId(guestId)) {
+        return { scans: [], nextCursor: null }
+      }
+
+      return app.scans.list(guestId, {
+        limit: query.data.limit,
+        ...(query.data.cursor === undefined ? {} : { cursor: query.data.cursor }),
+      })
     },
   )
 

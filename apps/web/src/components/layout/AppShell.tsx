@@ -1,12 +1,13 @@
-import type { ReactNode } from 'react'
+import { Outlet } from 'react-router-dom'
 import { Rail } from './Rail'
 import { StackMark } from './StackMark'
+import { WorkspaceNav } from './WorkspaceNav'
 
 /**
  * Application chrome: a rail on desktop, a compact bar on smaller screens, and a
  * single content column capped at a readable measure.
  */
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell() {
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[220px_minmax(0,1fr)]">
       <a
@@ -19,19 +20,19 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Rail />
 
       <div className="flex min-h-dvh flex-col">
-        <div className="border-line flex items-center justify-between border-b px-5 py-3 lg:hidden">
-          <div className="flex items-center gap-2">
+        <div className="border-line flex items-center justify-between gap-4 border-b px-5 py-3 lg:hidden">
+          <div className="flex shrink-0 items-center gap-2">
             <StackMark className="text-accent size-4" />
             <span className="text-ink text-[13px] font-medium tracking-[-0.01em]">StackScan</span>
           </div>
-          <span className="text-2xs text-ink-faint font-mono">phase 6 · background</span>
+          <WorkspaceNav variant="bar" />
         </div>
 
         <main
           id="main"
           className="mx-auto w-full max-w-[1080px] flex-1 px-5 py-8 sm:px-8 sm:py-10 lg:px-12 lg:py-14"
         >
-          {children}
+          <Outlet />
         </main>
       </div>
     </div>

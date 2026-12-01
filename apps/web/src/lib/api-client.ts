@@ -1,4 +1,11 @@
-import type { ApiErrorBody, SystemOverview } from '@stackscan/shared'
+import type {
+  ApiErrorBody,
+  CreateScanRequest,
+  CreateScanResponse,
+  ScanListResponse,
+  ScanReport,
+  SystemOverview,
+} from '@stackscan/shared'
 
 export class ApiRequestError extends Error {
   readonly status: number
@@ -31,17 +38,57 @@ async function readErrorMessage(response: Response): Promise<string> {
 
 /**
  * The client is same-origin in development (Vite proxies /api) and will be
- * same-origin in deployment, so no base URL configuration is needed.
+ * same-origin in deployment, so no base URL configuration is needed. Cookies
+ * travel automatically, which is how a scan stays owned by this guest.
  */
-export async function fetchSystemOverview(signal?: AbortSignal): Promise<SystemOverview> {
-  const response = await fetch('/api/v1/system', {
-    signal,
-    headers: { accept: 'application/json' },
-  })
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  headers.set('accept', 'application/json')
+
+  if (init.body !== undefined) {
+    headers.set('content-type', 'application/json')
+  }
+
+  const response = await fetch(path, { ...init, headers })
 
   if (!response.ok) {
     throw new ApiRequestError(await readErrorMessage(response), response.status)
   }
 
-  return (await response.json()) as SystemOverview
+  return (await response.json()) as T
+}
+
+export function fetchSystemOverview(signal?: AbortSignal): Promise<SystemOverview> {
+  return requestJson<SystemOverview>('/api/v1/system', { signal })
+}
+
+export function createScan(input: CreateScanRequest): Promise<CreateScanResponse> {
+  return requestJson<CreateScanResponse>('/api/v1/scans', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export function getScan(id: string, signal?: AbortSignal): Promise<ScanReport> {
+  return requestJson<ScanReport>(`/api/v1/scans/${encodeURIComponent(id)}`, { signal })
+}
+
+export interface ListScansOptions {
+  limit?: number
+  /** A scan id from a previous page. */
+  cursor?: string
+}
+
+export function listScans(
+  options: ListScansOptions = {},
+  signal?: AbortSignal,
+): Promise<ScanListResponse> {
+  const params = new URLSearchParams()
+
+  if (options.limit !== undefined) params.set('limit', String(options.limit))
+  if (options.cursor !== undefined) params.set('cursor', options.cursor)
+
+  const query = params.size > 0 ? `?${params.toString()}` : ''
+
+  return requestJson<ScanListResponse>(`/api/v1/scans${query}`, { signal })
 }

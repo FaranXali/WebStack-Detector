@@ -116,8 +116,8 @@ model Scan {
 
   // Dashboard queries: a user's scans, newest first.
   @@index([userId, createdAt])
-  // Guest lookups are by opaque cookie value.
-  @@index([guestId])
+  // Guest history: guest-scoped, newest first.
+  @@index([guestId, createdAt])
   // Polling a scan's progress filters by status.
   @@index([status])
   // Retention: delete scans older than 30 days.

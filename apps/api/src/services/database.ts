@@ -3,6 +3,8 @@ import type {
   ProbeResult,
   ScanFailure,
   ScanReport,
+  ScanStatus,
+  ScanSummary,
   ScanType,
   WebsiteScanResult,
 } from '@stackscan/shared'
@@ -65,6 +67,18 @@ export interface ClaimedScan {
   guestId: string | null
 }
 
+export interface ListScansOptions {
+  /** 1–50, already validated by the route. */
+  limit: number
+  /** A scan id from a previous page; null for the first page. */
+  cursor?: string
+}
+
+export interface ScanPage {
+  scans: ScanSummary[]
+  nextCursor: string | null
+}
+
 export interface DatabaseService {
   probe(): Promise<ProbeResult>
   /** Enabled fingerprint rules, validated. Used to build the detection engine. */
@@ -73,6 +87,8 @@ export interface DatabaseService {
   createScan(input: CreateScanRecordInput): Promise<{ id: string; createdAt: Date }>
   /** Returns a scan only when it belongs to this guest; otherwise null. */
   getScanForGuest(id: string, guestId: string): Promise<ScanReport | null>
+  /** Guest-scoped history, newest first. A cursor from another guest yields no rows. */
+  listScansForGuest(guestId: string, options: ListScansOptions): Promise<ScanPage>
   /**
    * Moves a scan to PROCESSING and returns what the worker needs.
    * Returns null when the scan does not exist or has already completed, which
@@ -145,6 +161,30 @@ function toScanReport(row: ScanReportRow): ScanReport {
         matchedValue: evidence.matchedValue,
       })),
     })),
+  }
+}
+
+interface ScanSummaryRow {
+  id: string
+  scanType: ScanType
+  status: ScanStatus
+  target: string
+  createdAt: Date
+  completedAt: Date | null
+  errorCode: string | null
+  _count: { detections: number }
+}
+
+function toScanSummary(row: ScanSummaryRow): ScanSummary {
+  return {
+    id: row.id,
+    type: row.scanType,
+    status: row.status,
+    target: row.target,
+    createdAt: row.createdAt.toISOString(),
+    completedAt: row.completedAt?.toISOString() ?? null,
+    detectionCount: row._count.detections,
+    errorCode: row.errorCode,
   }
 }
 
@@ -238,6 +278,58 @@ export function createDatabaseService(connectionString: string): DatabaseService
       })
 
       return row === null ? null : toScanReport(row)
+    },
+
+    async listScansForGuest(guestId: string, options: ListScansOptions): Promise<ScanPage> {
+      // The cursor is a scan id, so it must also belong to this guest. A
+      // tampered cursor yields an empty page rather than another owner's data.
+      const cursorRow =
+        options.cursor === undefined
+          ? null
+          : await client.scan.findFirst({
+              where: { id: options.cursor, guestId },
+              select: { id: true, createdAt: true },
+            })
+
+      if (options.cursor !== undefined && cursorRow === null) {
+        return { scans: [], nextCursor: null }
+      }
+
+      const where: Prisma.ScanWhereInput = { guestId }
+
+      if (cursorRow !== null) {
+        // Ties on createdAt are broken by id so a page boundary cannot repeat or
+        // skip a row.
+        where.OR = [
+          { createdAt: { lt: cursorRow.createdAt } },
+          { createdAt: cursorRow.createdAt, id: { lt: cursorRow.id } },
+        ]
+      }
+
+      const rows = await client.scan.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        // One extra row proves whether another page exists without a count query.
+        take: options.limit + 1,
+        select: {
+          id: true,
+          scanType: true,
+          status: true,
+          target: true,
+          createdAt: true,
+          completedAt: true,
+          errorCode: true,
+          _count: { select: { detections: true } },
+        },
+      })
+
+      const hasMore = rows.length > options.limit
+      const page = hasMore ? rows.slice(0, options.limit) : rows
+
+      return {
+        scans: page.map(toScanSummary),
+        nextCursor: hasMore ? (page[page.length - 1]?.id ?? null) : null,
+      }
     },
 
     async claimScan(id: string): Promise<ClaimedScan | null> {

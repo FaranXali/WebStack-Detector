@@ -279,6 +279,119 @@ describe('failures', () => {
   })
 })
 
+describe('history', () => {
+  async function scanAt(target: string, createdAt: string, owner = guestId): Promise<string> {
+    const row = await prisma.scan.create({
+      data: { target, scanType: 'WEBSITE', guestId: owner, createdAt: new Date(createdAt) },
+      select: { id: true },
+    })
+    return row.id
+  }
+
+  it("lists only the requesting guest's scans, newest first", async () => {
+    const older = await scanAt('https://older.example.com/', '2026-01-01T00:00:00.000Z')
+    const newer = await scanAt('https://newer.example.com/', '2026-01-02T00:00:00.000Z')
+    await scanAt('https://other.example.com/', '2026-01-03T00:00:00.000Z', 'b'.repeat(64))
+
+    const page = await service.listScansForGuest(guestId, { limit: 20 })
+
+    expect(page.scans.map((scan) => scan.id)).toEqual([newer, older])
+    expect(page.nextCursor).toBeNull()
+    expect(page.scans[0]).toMatchObject({ target: 'https://newer.example.com/', detectionCount: 0 })
+  })
+
+  it('paginates with a cursor without repeating or dropping a row', async () => {
+    const ids: string[] = []
+    for (let index = 0; index < 5; index += 1) {
+      ids.push(await scanAt(`https://example.com/${index}`, `2026-01-01T00:00:0${index}.000Z`))
+    }
+
+    const first = await service.listScansForGuest(guestId, { limit: 2 })
+    expect(first.scans.map((scan) => scan.id)).toEqual([ids[4], ids[3]])
+    expect(first.nextCursor).toBe(ids[3])
+
+    const second = await service.listScansForGuest(guestId, {
+      limit: 2,
+      cursor: first.nextCursor ?? undefined,
+    })
+    expect(second.scans.map((scan) => scan.id)).toEqual([ids[2], ids[1]])
+    expect(second.nextCursor).toBe(ids[1])
+
+    const last = await service.listScansForGuest(guestId, {
+      limit: 2,
+      cursor: second.nextCursor ?? undefined,
+    })
+    expect(last.scans.map((scan) => scan.id)).toEqual([ids[0]])
+    expect(last.nextCursor).toBeNull()
+  })
+
+  it('breaks timestamp ties deterministically', async () => {
+    const sameInstant = '2026-01-01T00:00:00.000Z'
+    const ids = [
+      await scanAt('https://a.example.com/', sameInstant),
+      await scanAt('https://b.example.com/', sameInstant),
+      await scanAt('https://c.example.com/', sameInstant),
+    ]
+
+    const seen: string[] = []
+    let cursor: string | undefined
+    for (let page = 0; page < 3; page += 1) {
+      const result = await service.listScansForGuest(guestId, { limit: 1, cursor })
+      seen.push(...result.scans.map((scan) => scan.id))
+      cursor = result.nextCursor ?? undefined
+      if (result.nextCursor === null) break
+    }
+
+    expect(seen).toHaveLength(3)
+    expect(new Set(seen)).toEqual(new Set(ids))
+  })
+
+  it("returns an empty page for another guest's cursor", async () => {
+    await scanAt('https://mine.example.com/', '2026-01-01T00:00:00.000Z')
+    const theirs = await scanAt(
+      'https://theirs.example.com/',
+      '2026-01-02T00:00:00.000Z',
+      'b'.repeat(64),
+    )
+
+    const page = await service.listScansForGuest(guestId, { limit: 20, cursor: theirs })
+
+    expect(page).toEqual({ scans: [], nextCursor: null })
+  })
+
+  it('reports detection counts and failure codes without loading detections', async () => {
+    const technology = await createTechnology()
+    const fingerprint = await createFingerprint(technology.id)
+    const completed = await service.createScan({
+      target: 'https://completed.example.com/',
+      scanType: 'WEBSITE',
+      guestId,
+    })
+    await service.completeScan(
+      completed.id,
+      'WEBSITE',
+      websiteResult(technology.id, fingerprint.id),
+    )
+
+    const failed = await service.createScan({
+      target: 'https://failed.example.com/',
+      scanType: 'WEBSITE',
+      guestId,
+    })
+    await service.failScan(failed.id, { code: 'timeout', message: 'The scan timed out.' })
+
+    const page = await service.listScansForGuest(guestId, { limit: 20 })
+    const byId = new Map(page.scans.map((scan) => [scan.id, scan]))
+
+    expect(byId.get(completed.id)).toMatchObject({ status: 'COMPLETED', detectionCount: 1 })
+    expect(byId.get(failed.id)).toMatchObject({
+      status: 'FAILED',
+      detectionCount: 0,
+      errorCode: 'timeout',
+    })
+  })
+})
+
 describe('retention', () => {
   it('deletes only scans older than the cutoff and cascades their results', async () => {
     const technology = await createTechnology()

@@ -12,7 +12,7 @@ The scanners themselves did not change. The worker calls the same `scanWebsite` 
 functions the preview endpoints call, through the same cached detection service, so a queued scan and
 a preview produce identical detections from identical input.
 
-- Endpoints: `POST /api/v1/scans`, `GET /api/v1/scans/:id`
+- Endpoints: `POST /api/v1/scans`, `GET /api/v1/scans`, `GET /api/v1/scans/:id`
 - Code: [`apps/api/src/routes/scans.ts`](../apps/api/src/routes/scans.ts),
   [`apps/api/src/services/scans.ts`](../apps/api/src/services/scans.ts),
   [`apps/api/src/worker/`](../apps/api/src/worker/)
@@ -80,6 +80,47 @@ detections with evidence. The response is always `Cache-Control: no-store`.
 
 While the scan is `PENDING` or `PROCESSING` the response also carries `Retry-After: 2`, so a client
 polls at a sane interval instead of in a tight loop. Rate limit: 120 requests per minute.
+
+### `GET /api/v1/scans`
+
+Guest-scoped history, newest first.
+
+```http
+GET /api/v1/scans?limit=20&cursor=cmx21ft0900000wuvtptqvi28
+```
+
+| Parameter | Rules                                                     |
+| --------- | --------------------------------------------------------- |
+| `limit`   | integer 1–50, default 20                                  |
+| `cursor`  | a scan id from the previous page's `nextCursor`; optional |
+
+```json
+{
+  "scans": [
+    {
+      "id": "cmx21ft0900000wuvtptqvi28",
+      "type": "WEBSITE",
+      "status": "COMPLETED",
+      "target": "https://example.com/",
+      "createdAt": "2026-11-29T16:12:56.543Z",
+      "completedAt": "2026-11-29T16:12:57.207Z",
+      "detectionCount": 2,
+      "errorCode": null
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+A summary deliberately omits detections: a history row needs a count, not the whole report. The
+query orders by `(createdAt desc, id desc)` and the cursor is the last id of the page, so a scan
+created between two page requests cannot shift the next page. A cursor that belongs to another guest
+yields an empty page rather than another owner's rows.
+
+No cookie returns `{ "scans": [], "nextCursor": null }` with `200`: there is no history yet, and the
+list endpoint does not create a cookie just to render an empty state. Unknown query parameters and an
+invalid limit are `400 invalid_request`. Responses are `Cache-Control: no-store` because a new scan or
+a status change must be visible immediately; only full terminal reports use the Redis cache.
 
 ## Ownership: the guest cookie
 
@@ -271,5 +312,7 @@ Live end-to-end verification (PostgreSQL, Redis, API and worker running) produce
   truth and every report can be rebuilt after a Redis flush.
 - **GitHub quota is global.** All users share the token's or the server IP's anonymous quota. The
   worker concurrency default reduces, but does not remove, burst pressure.
-- **Previews still exist.** They are synchronous and stateless by design; Phase 7 will move the web
-  client to the persisted endpoints.
+- **Previews still exist.** They are synchronous and stateless by design; the web client uses the
+  persisted endpoints, and the previews remain available for one-off API use.
+- **History has no realtime channel.** The list reflects the database when requested; a running scan's
+  count changes only on the next load or refresh, while the report page polls its single scan.

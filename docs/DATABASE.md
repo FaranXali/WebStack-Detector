@@ -175,17 +175,17 @@ rules are retired.
 
 ## Indexes and why they exist
 
-| Index                                                                                            | Purpose                                  |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| `Scan(userId, createdAt)`                                                                        | “my scans, newest first”                 |
-| `Scan(guestId)`                                                                                  | guest history lookups                    |
-| `Scan(status)`                                                                                   | polling for in-progress scans            |
-| `Scan(createdAt)`                                                                                | 30-day retention sweep                   |
-| `Technology(name)`                                                                               | catalogue search                         |
-| `Subcategory(categoryId)`, `TechnologyCategory(categoryId)`, `TechnologyCategory(subcategoryId)` | category listings                        |
-| `Fingerprint(technologyId)`, `Fingerprint(type)`, `Fingerprint(source)`, `Fingerprint(enabled)`  | rule selection during a scan             |
-| `Detection(scanId)`, `Detection(technologyId)`, `Detection(confidenceLevel)`                     | report assembly and filtering            |
-| `Evidence(detectionId)`, `Evidence(fingerprintId)`                                               | evidence panels and rule impact analysis |
+| Index                                                                                            | Purpose                                      |
+| ------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| `Scan(userId, createdAt)`                                                                        | “my scans, newest first”                     |
+| `Scan(guestId, createdAt)`                                                                       | guest history, newest first and cursor pages |
+| `Scan(status)`                                                                                   | polling for in-progress scans                |
+| `Scan(createdAt)`                                                                                | 30-day retention sweep                       |
+| `Technology(name)`                                                                               | catalogue search                             |
+| `Subcategory(categoryId)`, `TechnologyCategory(categoryId)`, `TechnologyCategory(subcategoryId)` | category listings                            |
+| `Fingerprint(technologyId)`, `Fingerprint(type)`, `Fingerprint(source)`, `Fingerprint(enabled)`  | rule selection during a scan                 |
+| `Detection(scanId)`, `Detection(technologyId)`, `Detection(confidenceLevel)`                     | report assembly and filtering                |
+| `Evidence(detectionId)`, `Evidence(fingerprintId)`                                               | evidence panels and rule impact analysis     |
 
 ## Retention
 
@@ -231,6 +231,17 @@ ALTER TABLE "Scan" ADD COLUMN "error" TEXT,
 ADD COLUMN "errorCode" TEXT,
 ADD COLUMN "metadata" JSONB;
 ```
+
+The Phase 7 migration is `20261201141950_scan_history_index`. It replaces the single-column guest
+index with the composite one the history query actually uses:
+
+```sql
+DROP INDEX "Scan_guestId_idx";
+CREATE INDEX "Scan_guestId_createdAt_idx" ON "Scan"("guestId", "createdAt");
+```
+
+The leading `guestId` keeps every existing guest lookup covered, so no separate single-column index
+is needed.
 
 `prisma migrate dev` uses a shadow database to diff the schema. The local PostgreSQL user is a
 superuser, so it can create that database. In an environment with a restricted user, provide
@@ -282,6 +293,8 @@ Covered rules:
 - scan creation, owner-filtered reads and claim transitions (including refusing a failed scan);
 - idempotent completion replacing detections and evidence instead of duplicating them;
 - metadata persistence and a late failure not overwriting a completed report;
+- guest history ordering, cursor pagination across timestamp ties, cross-guest cursor isolation,
+  detection counts and failure codes;
 - retention deleting only scans older than the cutoff and cascading their results.
 
 The tests never touch the development database.

@@ -296,6 +296,51 @@ To change background behaviour:
 The processor tests inject fake database and detection services, so they need neither Redis nor
 PostgreSQL. `docs/BACKGROUND.md` documents the state machine, retry table, cache and retention.
 
+## Frontend workflow
+
+```
+apps/web/src
+  app/App.tsx          BrowserRouter and the route table
+  components/layout/   AppShell, Rail, WorkspaceNav, PageHeader, StackMark
+  components/ui/       Button, DataRow, Section, StatusDot
+  features/home/       landing page and scan form
+  features/scans/      history, report, evidence, coverage, status badge, hooks
+  features/system/     System screen and its hook
+  lib/api-client.ts    fetch wrapper, typed scan and system calls
+  lib/format.ts        duration, relative time, target labels
+  styles/globals.css   design tokens (the only place colours are declared)
+```
+
+Start only the client when the API is already running:
+
+```powershell
+npm run dev:web
+```
+
+Open http://localhost:5173. Vite proxies `/api` to the API, so requests and the guest cookie are
+same-origin. Creating a scan navigates to `/scans/:id`; `/history` reads the same guest's list.
+
+To add or change a screen:
+
+1. Add the route in `apps/web/src/app/App.tsx`. It inherits the shell and the skip link.
+2. Add a `WorkspaceNav` item only for a primary destination; do not add a placeholder link.
+3. Call `useDocumentTitle` from the page.
+4. Put HTTP access in `lib/api-client.ts` and state in a hook under the feature folder.
+5. Add a test in `apps/web/test/` that sets `window.history.replaceState({}, '', '/your-route')`,
+   stubs `fetch`, and renders `<App />`.
+
+Polling rules live in `features/scans/useScanReport.ts`: two-second chained timeouts while `PENDING`
+or `PROCESSING`, stop on `COMPLETED`/`FAILED`, retry a transient read failure after four seconds, and
+do not retry a `404`. The API's `Retry-After` is advisory; the client uses the same two seconds.
+
+The guest cookie is HttpOnly, so `document.cookie` will not show it. Inspect it under DevTools →
+Application → Cookies if you need to confirm ownership while debugging. Deleting it makes existing
+scan ids return `404`, which is the ownership model working, not a routing bug.
+
+Deep links work in development because Vite serves `index.html` for unknown paths. A production static
+host must be configured with the same fallback; otherwise `/scans/:id` needs a server rewrite before
+React Router can render it.
+
 ## Install scripts and npm 11
 
 npm 11 does not run package install scripts until they are explicitly approved. This project
@@ -416,6 +461,33 @@ dev-server equivalent of "the backend is down", which is why the UI reports it a
 rather than an API error. If the API is running but the message persists, check its terminal for a
 configuration error at boot.
 
+### History is empty although scans exist
+
+History is guest-scoped: `GET /api/v1/scans` filters by the `stackscan_guest` cookie, and a different
+browser or a cleared cookie jar legitimately sees nothing. Confirm the scan exists in PostgreSQL:
+
+```powershell
+docker compose exec postgres psql -U stackscan -d stackscan -c 'SELECT id, "guestId", status, target FROM "Scan" ORDER BY "createdAt" DESC LIMIT 5;'
+```
+
+If the row exists with a `guestId` and the browser has no matching cookie, the history is empty by
+design. Deleting the cookie does not delete the scans; it only removes this browser's access to them.
+Authenticated, cross-device history is Phase 9.
+
+### A report URL says "Scan unavailable"
+
+The report request failed, most often with `404`. The API deliberately returns `404` both for a scan
+that does not exist and for one owned by another guest, so the message cannot confirm existence. Check
+the scan id in the URL against the database row and its `guestId`. A malformed id also returns `404`
+without querying; scan ids are never longer than 64 characters.
+
+### A deep link 404s outside development
+
+Development works because Vite serves `index.html` for unknown paths. `BrowserRouter` is client-side
+routing: a static host that only knows real files returns its own 404 for `/scans/:id` before React
+loads. Configure the host to rewrite unknown paths to `index.html` (SPA fallback), or use hash routing,
+which this project does not.
+
 ## Tests
 
 `npm test` runs two Vitest projects from one root config:
@@ -427,8 +499,14 @@ configuration error at boot.
   classification, scan routes, cookies, metadata mapping). Route tests inject fake services through
   `buildServer({ config, services })` and use `fastify.inject()` — no ports, no real database, no
   Redis, no GitHub token.
-- **`web`** (jsdom, Testing Library): the shell landmarks, live dependency rendering, the
-  unreachable state, and gateway failures. `fetch` is stubbed per test.
+- **`web`** (jsdom, Testing Library): the shell landmarks and routing, the scan form request and
+  error state, report status states, detections and expandable evidence, coverage warnings, GitHub
+  coverage and analyzed files, failure rendering, a 404 report, history pagination and the empty
+  history state. `fetch` is stubbed per test and `window.history` selects the route.
+
+The web tests render the real `<App />`, including `BrowserRouter`, so they exercise the route table and
+the shell rather than isolated components. jsdom cannot evaluate Tailwind breakpoints or pixels;
+layout is checked in a browser, and the test suite guards behaviour and content.
 
 The fingerprint tests have three layers: unit tests per module, one mandatory fixture per catalogue
 rule, and ten whole-stack scenarios that assert the **exact** set of detected technologies — including
@@ -457,6 +535,8 @@ PostgreSQL can prove:
 - scan lifecycle transitions: claim once, preserve the first start time, refuse a failed scan;
 - owner-filtered reads, idempotent completion that replaces detections, metadata persistence and a
   late failure not overwriting a completed report;
+- guest history ordering, cursor pages across timestamp ties, cross-guest cursor isolation, detection
+  counts and failure codes;
 - 30-day retention deleting only old scans and cascading detections and evidence.
 
 Test files share one database, so `fileParallelism` is disabled and each test truncates all tables
@@ -481,5 +561,7 @@ they also catch a missing CHECK constraint.
   production orchestration belongs to Phase 11.
 - 30-day retention is implemented as a daily BullMQ job; it runs only while a worker is alive, so a
   permanently stopped worker also stops deletion.
-- The web client has one screen and no router (Phase 7 adds product pages).
-- Realtime updates are not implemented; scans are polled and the System screen refreshes on demand.
+- The web client is a guest-scoped SPA: history belongs to one browser cookie, and a deployed static
+  host must rewrite unknown paths to `index.html` for deep links.
+- Realtime updates are not implemented; a report polls every two seconds, and history refreshes on
+  demand rather than when a scan finishes.

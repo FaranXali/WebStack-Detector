@@ -1,4 +1,4 @@
-import type { CreateScanResponse, ScanFailure, ScanReport } from '@stackscan/shared'
+import type { CreateScanResponse, ScanFailure, ScanReport, ScanSummary } from '@stackscan/shared'
 import type { FastifyInstance } from 'fastify'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadConfig, type AppConfig } from '../../src/config/env'
@@ -28,6 +28,7 @@ const database: DatabaseService = {
   loadFingerprintRules: () => Promise.resolve({ rules: [], invalid: [] }),
   createScan: () => Promise.resolve({ id: 'scan-1', createdAt: new Date(0) }),
   getScanForGuest: () => Promise.resolve(null),
+  listScansForGuest: () => Promise.resolve({ scans: [], nextCursor: null }),
   claimScan: () => Promise.resolve(null),
   completeScan: () => Promise.resolve(),
   failScan: () => Promise.resolve(),
@@ -69,6 +70,7 @@ function fakeScans(overrides: Partial<ScanService> = {}): ScanService {
   return {
     create: (input) => Promise.resolve(createdScan(input)),
     get: () => Promise.resolve(null),
+    list: () => Promise.resolve({ scans: [], nextCursor: null }),
     ...overrides,
   }
 }
@@ -89,6 +91,20 @@ function report(overrides: Partial<ScanReport> = {}): ScanReport {
     metadata: null,
     error: null,
     detections: [],
+    ...overrides,
+  }
+}
+
+function summary(overrides: Partial<ScanSummary> = {}): ScanSummary {
+  return {
+    id: 'scan-1',
+    type: 'WEBSITE',
+    status: 'COMPLETED',
+    target: 'https://example.com/',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    completedAt: '2026-01-01T00:00:01.000Z',
+    detectionCount: 3,
+    errorCode: null,
     ...overrides,
   }
 }
@@ -325,5 +341,77 @@ describe('GET /api/v1/scans/:id', () => {
 
     expect(response.statusCode).toBe(404)
     expect(get).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/v1/scans', () => {
+  it('returns an empty page when no guest cookie is present', async () => {
+    const list = vi.fn(() => Promise.resolve({ scans: [summary()], nextCursor: null }))
+    const app = await start({ scans: fakeScans({ list }) })
+
+    const response = await app.inject({ method: 'GET', url: '/api/v1/scans' })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.headers['cache-control']).toBe('no-store')
+    expect(response.json()).toEqual({ scans: [], nextCursor: null })
+    expect(response.headers['set-cookie']).toBeUndefined()
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('returns the guest history with the default page size', async () => {
+    const list = vi.fn(() => Promise.resolve({ scans: [summary()], nextCursor: null }))
+    const app = await start({ scans: fakeScans({ list }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans',
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toEqual({ scans: [summary()], nextCursor: null })
+    expect(list).toHaveBeenCalledWith(guestId, { limit: 20 })
+  })
+
+  it('passes a limit and cursor through to the service', async () => {
+    const list = vi.fn(() => Promise.resolve({ scans: [summary()], nextCursor: 'scan-9' }))
+    const app = await start({ scans: fakeScans({ list }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans?limit=5&cursor=scan-4',
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(list).toHaveBeenCalledWith(guestId, { limit: 5, cursor: 'scan-4' })
+    expect(response.json()).toMatchObject({ nextCursor: 'scan-9' })
+  })
+
+  it.each(['0', '51', 'two'])('rejects an out-of-range limit of %s', async (limit) => {
+    const list = vi.fn(() => Promise.resolve({ scans: [], nextCursor: null }))
+    const app = await start({ scans: fakeScans({ list }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/v1/scans?limit=${limit}`,
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toMatchObject({ error: { code: 'invalid_request' } })
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('rejects unknown query parameters', async () => {
+    const app = await start()
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans?offset=10',
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(400)
   })
 })

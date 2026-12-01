@@ -49,6 +49,7 @@ function fakeDatabase(overrides: Partial<DatabaseService> = {}): DatabaseService
     loadFingerprintRules: () => Promise.resolve({ rules: [], invalid: [] }),
     createScan: () => Promise.resolve({ id: 'scan-1', createdAt: new Date(0) }),
     getScanForGuest: () => Promise.resolve(null),
+    listScansForGuest: () => Promise.resolve({ scans: [], nextCursor: null }),
     claimScan: () => Promise.resolve(null),
     completeScan: () => Promise.resolve(),
     failScan: () => Promise.resolve(),
