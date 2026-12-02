@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { PageHeader } from '../../components/layout/PageHeader'
 import { Button } from '../../components/ui/Button'
 import { Section } from '../../components/ui/Section'
@@ -32,6 +32,9 @@ const SCOPE = [
 export function HomePage() {
   useDocumentTitle('Scan')
   const { scans, error, isLoading, reload } = useScanHistory(5)
+  const [searchParams] = useSearchParams()
+  const initialTarget = searchParams.get('target') ?? ''
+  const autoStart = searchParams.get('autostart') === '1'
 
   return (
     <div>
@@ -50,7 +53,7 @@ export function HomePage() {
       />
 
       <div className="mt-7">
-        <ScanForm />
+        <ScanForm initialTarget={initialTarget} autoStart={autoStart} />
       </div>
 
       <Section

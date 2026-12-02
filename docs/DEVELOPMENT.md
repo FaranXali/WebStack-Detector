@@ -89,6 +89,10 @@ Invalid environment configuration:
 Never commit `apps/api/.env`. `.gitignore` excludes `.env` and every `.env.*` except
 `.env.example`.
 
+The extension has its own optional build-time file, `apps/extension/.env` (template:
+`apps/extension/.env.example`). `VITE_WEB_APP_URL` sets the web origin the popup opens and defaults to
+`http://localhost:5173`. Vite inlines it, so rebuild the extension after changing it.
+
 ## Commands
 
 | Command                                        | Purpose                                              |
@@ -96,11 +100,12 @@ Never commit `apps/api/.env`. `.gitignore` excludes `.env` and every `.env.*` ex
 | `npm run dev`                                  | API, worker and web dev servers together             |
 | `npm run dev:api` / `npm run dev:web`          | One server at a time                                 |
 | `npm run dev:worker` / `start:worker`          | Background worker, watching or once                  |
+| `npm run dev:extension`                        | Rebuild the extension popup on change                |
 | `npm run typecheck`                            | TypeScript, all workspaces                           |
 | `npm run lint` / `npm run lint:fix`            | ESLint with type-aware rules                         |
 | `npm run format` / `npm run format:check`      | Prettier                                             |
-| `npm test` / `npm run test:watch`              | Vitest, API and web projects                         |
-| `npm run build`                                | Production build of the web client                   |
+| `npm test` / `npm run test:watch`              | Vitest, API, web and extension projects              |
+| `npm run build`                                | Production build of web and extension workspaces     |
 | `npm run services:up`                          | `docker compose up -d --wait` (blocks until healthy) |
 | `npm run services:status`                      | `docker compose ps`                                  |
 | `npm run services:down`                        | Stop containers; named volumes keep data             |
@@ -341,6 +346,52 @@ Deep links work in development because Vite serves `index.html` for unknown path
 host must be configured with the same fallback; otherwise `/scans/:id` needs a server rewrite before
 React Router can render it.
 
+## Extension workflow
+
+```
+apps/extension
+  public/manifest.json   MV3, `activeTab` only
+  public/icons/          toolbar icons, 16/32/48/128
+  src/Popup.tsx          loading, error, unsupported and scannable states
+  src/target.ts          active-tab URL eligibility
+  src/urls.ts            scan and dashboard handoff URLs
+  src/config.ts          VITE_WEB_APP_URL
+  src/chrome.ts          the only Chrome API access
+  src/styles.css         design tokens duplicated from the web client
+```
+
+Build once and load the unpacked extension:
+
+```powershell
+npm run build --workspace @stackscan/extension
+# chrome://extensions -> Developer mode -> Load unpacked -> apps/extension/dist
+```
+
+Rebuild on change while iterating:
+
+```powershell
+npm run dev:extension
+```
+
+Then press the reload icon on the StackScan card in `chrome://extensions`. There is no extension dev
+server: Chrome loads the built `dist` directory, and a stale build is the usual reason a change does
+not appear.
+
+The popup reads the active tab's URL through `chrome.tabs.query({ active: true, currentWindow: true })`
+and opens the web app at `VITE_WEB_APP_URL` with `?target=<encoded>&autostart=1`. The web app prefills
+and submits that target exactly once; see [`EXTENSION.md`](EXTENSION.md) for the handoff contract and
+why the extension does not call the API itself.
+
+To change the popup:
+
+1. Keep Chrome API calls in `src/chrome.ts`; the popup tests stub that module's `chrome.tabs` methods.
+2. Keep URL rules in `src/target.ts` and add a case to `test/target.test.ts`. They do not replace the
+   API's validation.
+3. Keep the manifest minimal. `test/manifest.test.ts` fails if a host permission, content script or
+   background worker appears, or if an icon's real dimensions stop matching its key.
+4. Do not edit `apps/web/src/styles/globals.css` and `apps/extension/src/styles.css` in only one place;
+   the tokens are duplicated so the extension builds independently.
+
 ## Install scripts and npm 11
 
 npm 11 does not run package install scripts until they are explicitly approved. This project
@@ -488,9 +539,22 @@ routing: a static host that only knows real files returns its own 404 for `/scan
 loads. Configure the host to rewrite unknown paths to `index.html` (SPA fallback), or use hash routing,
 which this project does not.
 
+### The extension popup opens the wrong web origin
+
+`VITE_WEB_APP_URL` is inlined at build time. Set it in `apps/extension/.env`, rebuild with
+`npm run build --workspace @stackscan/extension`, then reload the extension in `chrome://extensions`.
+Editing `.env` without rebuilding changes nothing, and a non-HTTP(S) value falls back to
+`http://localhost:5173`.
+
+### A change to the popup does not appear in Chrome
+
+Chrome loads `apps/extension/dist`, not `src`. Run the build (or `npm run dev:extension` to watch) and
+press the reload icon on the extension card. Also confirm you are editing the workspace that was
+loaded; loading the repository root instead of `apps/extension/dist` produces a missing-manifest error.
+
 ## Tests
 
-`npm test` runs two Vitest projects from one root config:
+`npm test` runs three Vitest projects from one root config:
 
 - **`api`** (Node): environment validation, health/readiness contracts, the error envelope, security
   headers, version drift, database error translation, the fingerprint engine, the website scanner
@@ -501,8 +565,13 @@ which this project does not.
   Redis, no GitHub token.
 - **`web`** (jsdom, Testing Library): the shell landmarks and routing, the scan form request and
   error state, report status states, detections and expandable evidence, coverage warnings, GitHub
-  coverage and analyzed files, failure rendering, a 404 report, history pagination and the empty
-  history state. `fetch` is stubbed per test and `window.history` selects the route.
+  coverage and analyzed files, failure rendering, a 404 report, history pagination, the empty history
+  state, and the extension handoff (prefill, exactly one POST under StrictMode, no unasked submit).
+  `fetch` is stubbed per test and `window.history` selects the route.
+- **`extension`** (jsdom): active-tab eligibility (web URLs accepted; Chrome, extension, local,
+  credential-bearing, malformed and oversized URLs refused), handoff URL encoding, the MV3 manifest
+  and real icon dimensions, and popup states (scannable, unsupported, unreadable tab with retry,
+  missing URL). `chrome.tabs` is a small stub; there is no browser.
 
 The web tests render the real `<App />`, including `BrowserRouter`, so they exercise the route table and
 the shell rather than isolated components. jsdom cannot evaluate Tailwind breakpoints or pixels;
@@ -565,3 +634,13 @@ they also catch a missing CHECK constraint.
   host must rewrite unknown paths to `index.html` for deep links.
 - Realtime updates are not implemented; a report polls every two seconds, and history refreshes on
   demand rather than when a scan finishes.
+- The Chrome extension is a launcher only: it reads the active tab URL with `activeTab`, then opens the
+  web app. It does not call the API, read page content, run in the background or scan automatically.
+- Chrome internal pages, the Web Store, `file://` URLs and other non-HTTP(S) tabs cannot be scanned;
+  this is a browser restriction, not a missing feature.
+- The extension is built for Chromium Manifest V3 only. It has no Firefox or Safari build and is not
+  published to the Chrome Web Store.
+- The unpacked extension was verified from its built artifact with a stubbed `chrome` API. Confirming
+  that a real Chrome profile grants the active URL through `activeTab` remains a manual check.
+- `npm audit` reports three high advisories on the Prisma CLI's `effect` dependency (development
+  tooling, not shipped). The offered automatic fix downgrades Prisma to 6.12.0, so it is deferred.

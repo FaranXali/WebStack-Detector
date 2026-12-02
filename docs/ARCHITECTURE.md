@@ -38,6 +38,7 @@ serves HTTP.
 | ----------------- | -------------------------------------------------------------- | -------------------------------------------------------------- |
 | `apps/api`        | HTTP transport, queue producer, worker, persistence, detection | Contain UI code                                                |
 | `apps/web`        | Presentation, client state, design system                      | Talk to PostgreSQL or Redis directly                           |
+| `apps/extension`  | Chrome popup, active-tab URL, web-app handoff                  | Call the API, hold identity, read page content                 |
 | `packages/shared` | Contracts and types used by more than one workspace            | Contain runtime dependencies on Node-only or browser-only APIs |
 
 The fingerprint engine is a module inside `apps/api` (`src/fingerprint/`), not a separate workspace.
@@ -60,6 +61,9 @@ analyzer must share a single detection engine, and that engine must not depend o
 4. The API depends on scanners, the engine, and persistence. It never re-implements detection.
    Only `services/fingerprint-rules.ts` translates `Fingerprint` rows into validated rules.
 5. The web app depends on `shared` for contract types. It never imports server code.
+6. The extension depends on neither `apps/api` nor server code. It reads one tab URL and opens the web
+   app; the web app owns the scan request. The extension holds no identity and requests no host
+   permission.
 
 If a proposed change needs to break rule 2, the design is wrong: move the I/O into the scanner and
 pass the result across the observation boundary.
@@ -233,6 +237,38 @@ Four properties keep it from becoming a second source of truth:
 
 `docs/FRONTEND.md` documents routes, report rules, accessibility, tests and limitations.
 
+## Chrome extension (Phase 8)
+
+The extension is a launcher, not a client of the API:
+
+```text
+toolbar popup ──chrome.tabs.query(active)──▶ active URL
+      │
+      └─ chrome.tabs.create(<web app>/?target=<encoded>&autostart=1)
+                       │
+                       ▼
+              apps/web  ──same-origin POST /api/v1/scans──▶  apps/api
+              (guest cookie)
+```
+
+Three properties follow from that shape:
+
+- **The web app owns identity.** The guest cookie is HttpOnly and `SameSite=Lax`. A request from a
+  `chrome-extension://` origin would not carry it; creating it from the extension would need broader
+  host permissions or a weaker cookie policy. Opening the web app keeps the existing guest and its
+  history intact.
+- **The extension is minimal.** The manifest requests only `activeTab`, which grants the active tab's
+  URL at the moment the user invokes the popup. There are no host permissions, content scripts, or
+  background worker, and page content is never read or injected.
+- **The handoff is one-shot.** `ScanForm` prefills `target` and, when `autostart=1` is present,
+  submits once. A `useRef` guard plus a cancellable `setTimeout` make that true under StrictMode, and
+  the marker is removed from the URL before navigation so Back does not replay the scan.
+
+The popup is a normal Vite page built into `apps/extension/dist` beside the manifest and icons. It
+duplicates the web design tokens rather than importing across workspaces so it builds independently;
+`apps/web/src/styles/globals.css` remains canonical. `docs/EXTENSION.md` documents permissions, build
+and loading steps, tests and limitations.
+
 ## Data model
 
 The relational model is documented in [`DATABASE.md`](DATABASE.md). Three properties matter at the
@@ -284,6 +320,16 @@ apps/web/src
   features/system     the System status screen
   styles/globals.css  Tailwind entry and the design tokens (@theme)
   lib/                API client, formatting helpers, document title
+
+apps/extension
+  public/manifest.json manifest V3, `activeTab` only
+  public/icons/        16/32/48/128 toolbar icons
+  src/Popup.tsx        popup states and actions
+  src/target.ts        active-tab eligibility
+  src/urls.ts          web-app handoff URLs
+  src/config.ts        VITE_WEB_APP_URL resolution
+  src/chrome.ts        the only Chrome API access
+  src/styles.css       duplicated design tokens
 ```
 
 ## Notable decisions
@@ -320,3 +366,6 @@ apps/web/src
 | Polling instead of websockets                             | A scan emits one terminal state after seconds; a socket adds a second transport and reconnect logic for no information the poll lacks                |
 | History is a separate summary endpoint                    | A history row needs a count, not detections; returning full reports would make the list page read evidence it never displays                         |
 | No optimistic "scan created" row                          | The list is fetched from the database, so it cannot show a scan the API rejected or a count that later disagrees with the report                     |
+| Extension opens the web app instead of calling the API    | A cross-origin extension request cannot carry the `SameSite=Lax` guest cookie without loosening cookie or host-permission policy                     |
+| Extension requests only `activeTab`                       | Reading the active tab's URL is the whole job; host permissions, content scripts and a background worker would add capability with no product need   |
+| Auto-start is a one-shot guarded effect                   | StrictMode invokes effects twice; a ref plus a cancellable timeout submits exactly once, and removing `autostart` keeps Back from replaying the scan |

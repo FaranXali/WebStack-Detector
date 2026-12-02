@@ -10,9 +10,11 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 7 complete - frontend.** The web client is now a real product surface: a landing page with the
-scan form, live progress, reports with expandable evidence and coverage, guest history, and the System
-screen, all on the persisted scan API. Current capabilities:
+**Phase 8 complete - Chrome extension.** The extension is a Manifest V3 launcher: it reads the active
+tab URL with the `activeTab` permission and opens the web app with a one-click handoff, which creates
+the scan with the browser's existing guest cookie. The web client remains the product surface: a
+landing page with the scan form, live progress, reports with expandable evidence and coverage, guest
+history, and the System screen, all on the persisted scan API. Current capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
 - Fastify API with environment validation, security headers, CORS and rate limiting.
@@ -34,6 +36,8 @@ screen, all on the persisted scan API. Current capabilities:
 - A routed React client: landing and scan form, cursor-paginated history, polling progress without
   fabricated percentages, technology reports with expandable evidence, coverage metadata and warnings,
   and a responsive rail-to-bar layout.
+- A Manifest V3 Chrome extension with a minimal-permission popup that hands the active tab to the web
+  app and starts one scan, without holding a second identity or calling the API itself.
 - Database integration tests against a separate `stackscan_test` database.
 - Local PostgreSQL and Redis via Docker Compose.
 
@@ -42,7 +46,9 @@ See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.
 [`docs/SCANNER.md`](docs/SCANNER.md) for the website scanner's security model and limits,
 [`docs/GITHUB.md`](docs/GITHUB.md) for the GitHub analyzer's API usage, file selection and
 redaction, [`docs/BACKGROUND.md`](docs/BACKGROUND.md) for the scan lifecycle, retries, cache and
-retention, and [`docs/FRONTEND.md`](docs/FRONTEND.md) for routes, client data flow and design rules.
+retention, [`docs/FRONTEND.md`](docs/FRONTEND.md) for routes, client data flow and design rules, and
+[`docs/EXTENSION.md`](docs/EXTENSION.md) for the Chrome extension's launcher design, permissions and
+build steps.
 
 ## Requirements
 
@@ -79,6 +85,15 @@ npm run dev
 Open the web app, enter a website or public repository URL, and the report opens at `/scans/:id`.
 `/history` lists the scans created in that browser; `/system` shows live dependency state.
 
+To use the Chrome extension, build it and load `apps/extension/dist` as an unpacked extension at
+`chrome://extensions`. It opens the web app at `VITE_WEB_APP_URL` (default `http://localhost:5173`):
+
+```powershell
+npm run build --workspace @stackscan/extension
+```
+
+See [`docs/EXTENSION.md`](docs/EXTENSION.md) for permissions, the handoff contract and rebuild steps.
+
 Scan a public page or a public repository as a persisted job. Keep the cookie: it owns the scan.
 
 ```powershell
@@ -109,26 +124,28 @@ read-only) in `apps/api/.env` for regular use; see [`docs/GITHUB.md`](docs/GITHU
 
 ## Scripts
 
-| Command                                 | Purpose                              |
-| --------------------------------------- | ------------------------------------ |
-| `npm run dev`                           | API, worker and web together         |
-| `npm run dev:api` / `npm run dev:web`   | One server at a time                 |
-| `npm run dev:worker` / `start:worker`   | Background worker, watching or not   |
-| `npm run typecheck`                     | TypeScript, all workspaces           |
-| `npm run lint` / `npm run lint:fix`     | ESLint (type-aware)                  |
-| `npm run format`                        | Prettier write                       |
-| `npm test`                              | Vitest (API + web projects)          |
-| `npm run test:db`                       | Database tests (needs PostgreSQL)    |
-| `npm run services:up` / `services:down` | Docker Compose lifecycle             |
-| `npm run db:generate` / `db:validate`   | Prisma client and schema checks      |
-| `npm run db:migrate`                    | Create and apply migrations          |
-| `npm run db:seed`                       | Load catalogue and fingerprint rules |
+| Command                                 | Purpose                               |
+| --------------------------------------- | ------------------------------------- |
+| `npm run dev`                           | API, worker and web together          |
+| `npm run dev:api` / `npm run dev:web`   | One server at a time                  |
+| `npm run dev:worker` / `start:worker`   | Background worker, watching or not    |
+| `npm run dev:extension`                 | Rebuild the extension popup on change |
+| `npm run typecheck`                     | TypeScript, all workspaces            |
+| `npm run lint` / `npm run lint:fix`     | ESLint (type-aware)                   |
+| `npm run format`                        | Prettier write                        |
+| `npm test`                              | Vitest (API + web + extension)        |
+| `npm run test:db`                       | Database tests (needs PostgreSQL)     |
+| `npm run services:up` / `services:down` | Docker Compose lifecycle              |
+| `npm run db:generate` / `db:validate`   | Prisma client and schema checks       |
+| `npm run db:migrate`                    | Create and apply migrations           |
+| `npm run db:seed`                       | Load catalogue and fingerprint rules  |
 
 ## Repository layout
 
 ```
 apps/api          Fastify HTTP API, Prisma, background integration points
 apps/web          React + Vite front end (design system lives here)
+apps/extension    Chrome Manifest V3 popup launcher
 packages/shared   Types and contracts shared across workspaces
 docs              Blueprint, architecture, development notes
 ```
@@ -143,6 +160,7 @@ docs              Blueprint, architecture, development notes
 - [`docs/GITHUB.md`](docs/GITHUB.md) - GitHub analyzer endpoint, API usage, file selection, redaction
 - [`docs/BACKGROUND.md`](docs/BACKGROUND.md) - scan lifecycle, queue, retries, ownership, cache, retention
 - [`docs/FRONTEND.md`](docs/FRONTEND.md) - routes, client data flow, polling rules, design system, tests
+- [`docs/EXTENSION.md`](docs/EXTENSION.md) - Chrome launcher design, permissions, handoff, build and tests
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) - environment variables, commands, troubleshooting
 
 ## Scope

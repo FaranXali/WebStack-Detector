@@ -6,8 +6,8 @@ logic.
 
 - Code: [`apps/web/src`](../apps/web/src)
 - Contracts: [`packages/shared/src/scans.ts`](../packages/shared/src/scans.ts)
-- Related: [`BACKGROUND.md`](BACKGROUND.md) for the scan lifecycle, [`DEVELOPMENT.md`](DEVELOPMENT.md)
-  for the workflow.
+- Related: [`BACKGROUND.md`](BACKGROUND.md) for the scan lifecycle, [`EXTENSION.md`](EXTENSION.md) for
+  the Chrome launcher handoff, [`DEVELOPMENT.md`](DEVELOPMENT.md) for the workflow.
 
 ## Routes
 
@@ -42,6 +42,27 @@ client never holds an offset that goes stale when a new scan arrives.
 The guest cookie (`stackscan_guest`, HttpOnly) is the owner. The client does no ownership checks: it
 sends the cookie, and the API answers `404` for a scan owned by a different browser. Clearing cookies
 therefore hides the history; that is honest guest behaviour, not a bug.
+
+## Extension handoff
+
+The Chrome extension is a launcher that opens the web app instead of calling the API itself, because a
+`chrome-extension://` request would not carry the HttpOnly, `SameSite=Lax` guest cookie. The landing
+route accepts two query parameters:
+
+| Parameter   | Meaning                                                       |
+| ----------- | ------------------------------------------------------------- |
+| `target`    | URL from the active tab; prefilled into the website field     |
+| `autostart` | `1` submits the prefilled target once, for one-click scanning |
+
+`HomePage` reads them with `useSearchParams` and passes them to `ScanForm`. The auto-start effect uses
+a `useRef` guard and a cancellable `setTimeout`, so React StrictMode — which runs effects twice in
+development — still creates exactly one scan. Before navigating to `/scans/:id`, the effect removes
+`autostart` from the URL; a later browser Back therefore lands on a prefilled form, not a second scan.
+If the request fails, the target stays in the field and the API error is shown, so the user can retry
+without losing the handoff.
+
+Opening `/?target=...` **without** `autostart` only prefills the form. That is the normal deep-link
+behaviour and avoids starting a scan the user did not ask for.
 
 ## Client modules
 
@@ -103,13 +124,14 @@ registers Testing Library cleanup, and each test stubs `fetch` and sets `window.
 under test.
 
 ```powershell
-npm test                 # API + web projects
+npm test                 # API + web + extension projects
 npx vitest run --project web
 ```
 
 Covered behaviour: shell landmarks and routing, the scan form's request body and error state, report
 status states, detection rows and expandable evidence, coverage warnings, GitHub coverage and file
-lists, failure rendering, a 404 report, history pagination, and the empty history state.
+lists, failure rendering, a 404 report, history pagination, the empty history state, and the extension
+handoff — prefill without auto-start, and exactly one POST with the handed-off target under StrictMode.
 
 What jsdom cannot prove: actual pixel layout, Tailwind breakpoints and browser routing fallback. Those
 were checked in a real browser at desktop width; responsive behaviour follows standard breakpoints and
@@ -133,4 +155,5 @@ should be rechecked visually after style changes.
 - There is no PDF export or public sharing (Phase 9).
 - No offline mode or service worker.
 - No realtime transport: progress is polling by design.
-- The Chrome extension entry point is Phase 8; the web app is the current scan surface.
+- The Chrome extension only launches a scan in the web app; it does not call the API, read page
+  content or scan automatically. See [`EXTENSION.md`](EXTENSION.md).

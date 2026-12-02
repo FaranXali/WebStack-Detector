@@ -1,6 +1,6 @@
 import type { ScanType } from '@stackscan/shared'
-import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Button } from '../../components/ui/Button'
 import { cn } from '../../lib/cn'
 import { createScan } from '../../lib/api-client'
@@ -25,33 +25,76 @@ function describeError(error: unknown): string {
   return 'The scan could not be created'
 }
 
-export function ScanForm() {
+interface ScanFormProps {
+  /** A target handed off by the Chrome extension. */
+  initialTarget?: string
+  /** Submit the handed-off target once, for one-click scanning. */
+  autoStart?: boolean
+}
+
+export function ScanForm({ initialTarget = '', autoStart = false }: ScanFormProps) {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [type, setType] = useState<ScanType>('WEBSITE')
-  const [target, setTarget] = useState('')
+  const [target, setTarget] = useState(initialTarget)
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const autoStarted = useRef(false)
+
+  const submit = useCallback(
+    (rawTarget: string): void => {
+      const trimmed = rawTarget.trim()
+      if (trimmed.length === 0) {
+        setError(type === 'WEBSITE' ? 'Enter a website URL.' : 'Enter a repository URL.')
+        return
+      }
+
+      setError(null)
+      setIsSubmitting(true)
+
+      void createScan({ type, target: trimmed })
+        .then((scan) => {
+          void navigate(`/scans/${scan.id}`)
+        })
+        .catch((cause: unknown) => {
+          setError(describeError(cause))
+          setIsSubmitting(false)
+        })
+    },
+    [navigate, type],
+  )
+
+  useEffect(() => {
+    if (!autoStart || autoStarted.current) return
+
+    const trimmed = initialTarget.trim()
+    if (trimmed.length === 0) return
+
+    // Start after the commit. A timeout (not a microtask) is cancellable, so
+    // StrictMode's setup → cleanup → setup cycle schedules exactly one scan.
+    const timer = window.setTimeout(() => {
+      if (autoStarted.current) return
+      autoStarted.current = true
+
+      // Remove the one-shot marker before navigating. A later browser Back then
+      // lands on a normal prefilled form instead of starting a second scan.
+      if (searchParams.has('autostart')) {
+        const next = new URLSearchParams(searchParams)
+        next.delete('autostart')
+        setSearchParams(next, { replace: true })
+      }
+
+      submit(trimmed)
+    }, 0)
+
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [autoStart, initialTarget, searchParams, setSearchParams, submit])
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault()
-
-    const trimmed = target.trim()
-    if (trimmed.length === 0) {
-      setError(type === 'WEBSITE' ? 'Enter a website URL.' : 'Enter a repository URL.')
-      return
-    }
-
-    setError(null)
-    setIsSubmitting(true)
-
-    void createScan({ type, target: trimmed })
-      .then((scan) => {
-        void navigate(`/scans/${scan.id}`)
-      })
-      .catch((cause: unknown) => {
-        setError(describeError(cause))
-        setIsSubmitting(false)
-      })
+    submit(target)
   }
 
   return (

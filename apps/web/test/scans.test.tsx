@@ -5,6 +5,7 @@ import type {
   ScanSummary,
 } from '@stackscan/shared'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../src/app/App'
 
@@ -179,6 +180,63 @@ describe('Scan form', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Identify the stack.' }),
     ).toBeInTheDocument()
+  })
+
+  it('starts a handoff from the extension exactly once', async () => {
+    window.history.replaceState({}, '', '/?target=https%3A%2F%2Fexample.com%2Fpricing&autostart=1')
+
+    let postCount = 0
+    const mock = stubFetch((path, init) => {
+      if (path === '/api/v1/scans?limit=5') {
+        return jsonResponse({ scans: [], nextCursor: null } satisfies ScanListResponse)
+      }
+      if (path === '/api/v1/scans' && init?.method === 'POST') {
+        postCount += 1
+        return jsonResponse(created, 202)
+      }
+      if (path === '/api/v1/scans/scan-1') {
+        return jsonResponse(completedReport({ target: 'https://example.com/pricing' }))
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'missing' } }, 404)
+    })
+
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    )
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'example.com/pricing' }),
+    ).toBeInTheDocument()
+    expect(postCount).toBe(1)
+
+    const post = mock.mock.calls.find(([, init]) => init?.method === 'POST')
+    const body = post?.[1]?.body
+    expect(typeof body).toBe('string')
+    expect(JSON.parse(body as string)).toEqual({
+      type: 'WEBSITE',
+      target: 'https://example.com/pricing',
+    })
+  })
+
+  it('prefills a handed-off target without starting it unasked', async () => {
+    window.history.replaceState({}, '', '/?target=https%3A%2F%2Fexample.com%2Fpricing')
+
+    const mock = stubFetch((path) => {
+      if (path === '/api/v1/scans?limit=5') {
+        return jsonResponse({ scans: [], nextCursor: null } satisfies ScanListResponse)
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'missing' } }, 404)
+    })
+
+    render(<App />)
+
+    expect(await screen.findByLabelText('Website URL')).toHaveValue('https://example.com/pricing')
+    await waitFor(() => {
+      expect(mock).toHaveBeenCalledWith('/api/v1/scans?limit=5', expect.anything())
+    })
+    expect(mock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 })
 

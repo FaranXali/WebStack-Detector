@@ -13,7 +13,7 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | 5     | GitHub analyzer                             | Complete                 |
 | 6     | Background processing                       | Complete                 |
 | 7     | Frontend                                    | **Complete**             |
-| 8     | Chrome extension                            | Not started              |
+| 8     | Chrome extension                            | **Complete**             |
 | 9     | Authentication and reports                  | Not started              |
 | 10    | Testing and QA                              | Not started              |
 | 11    | Deployment                                  | Not started              |
@@ -363,3 +363,58 @@ Authentication, accounts and account-owned history (Phase 9), PDF export and pub
 switching, and Chrome extension entry points (Phase 8). GitHub success-path UI verification was blocked
 during this phase by the anonymous GitHub quota; that path is covered by jsdom tests and was verified
 against the API in Phase 6.
+
+---
+
+## Phase 8 - Chrome extension
+
+**Objective:** one-click scanning from the browser without a second API client: a Manifest V3 popup
+that reads the active tab and hands the URL to the web app, which owns the scan and the guest identity.
+
+### Work items
+
+- [x] Manifest V3 with a popup action and exactly one permission, `activeTab`; no `host_permissions`,
+      content scripts or background service worker
+- [x] React + Tailwind popup built by Vite into `apps/extension/dist` with relative asset paths and
+      duplicated design tokens in sync with `apps/web/src/styles/globals.css`
+- [x] Active-tab eligibility in `src/target.ts`: http(s) only, no credentials, 2048-character cap,
+      malformed and non-web URLs refused with a reason rather than a broken scan
+- [x] Launcher handoff: **Scan this page** opens `<web app>/?target=<encoded>&autostart=1`; **Open
+      dashboard** opens the web app root
+- [x] Web app prefill and one-shot auto-start in `HomePage`/`ScanForm`, guarded with `useRef` and a
+      cancellable `setTimeout` so StrictMode submits exactly once; `autostart` is removed from the URL
+      before navigation so Back cannot replay the scan
+- [x] `VITE_WEB_APP_URL` configuration with a localhost default, validation and a visible destination
+      host in the popup footer
+- [x] Icons generated from the StackMark motif at 16, 32, 48 and 128 px
+- [x] Third Vitest project (`extension`, jsdom): target eligibility, handoff URLs, manifest and real
+      icon dimensions, popup states and retry; plus two web tests for the handoff
+- [x] Documentation: `docs/EXTENSION.md`; README, plan, architecture, development and frontend updates
+
+### Acceptance criteria
+
+- [x] `npm run build --workspace @stackscan/extension` produces a `dist` directory containing the
+      manifest, popup page, hashed assets and four icons.
+- [x] The popup reads the active tab through `chrome.tabs.query` and offers a scan only for an
+      `http(s)` URL; it refuses Chrome, extension, local, credential-bearing and oversized URLs.
+- [x] **Scan this page** opens the configured web app with the encoded target and `autostart=1`, and
+      the web app creates exactly one `WEBSITE` scan with that target — asserted under StrictMode.
+- [x] A target without `autostart` prefills the form and does not submit it.
+- [x] An unreadable or missing tab URL shows an explanation and a retry or dashboard action, never a
+      scan button.
+- [x] The manifest requests only `activeTab` and declares no host permissions, content scripts or
+      background worker.
+- [x] `npm test` passes with no infrastructure (440 tests across api, web and extension);
+      `npm run test:db` passes (29 tests).
+- [x] `npm run typecheck`, `npm run lint` and `npm run format:check` pass.
+- [x] Manual verification: the built popup was opened in a browser with a stubbed `chrome.tabs` API,
+      rendered the scannable, unsupported and error states correctly, and logged no console errors.
+      Loading the unpacked build in a real Chrome profile and confirming that `activeTab` exposes the
+      URL remains a manual step and is recorded as a limitation.
+
+### Explicitly out of scope in Phase 8
+
+Direct API calls from the extension (a cross-origin request would not carry the `SameSite=Lax` guest
+cookie without weakening the security model), reading or injecting page content, automatic or
+background scanning, browser surveillance, context menus and keyboard shortcuts, a toolbar badge,
+Firefox and Safari builds, and Chrome Web Store publishing (Phase 11).
