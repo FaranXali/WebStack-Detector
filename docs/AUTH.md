@@ -180,8 +180,8 @@ directly while the session or guest cookie is present.
 Automated coverage:
 
 ```powershell
-npm test          # 483 unit/api/web/extension tests
-npm run test:db   # 41 PostgreSQL integration tests
+npm test          # 510 unit/api/web/extension tests
+npm run test:db   # 43 PostgreSQL integration tests
 ```
 
 Relevant files:

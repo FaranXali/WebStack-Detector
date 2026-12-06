@@ -10,12 +10,12 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 9 complete - accounts and reports.** Google sign-in is optional: a guest can scan, keep
-history and download a PDF without an account, and signing in moves the browser's existing scans into
-the account and keeps future history there. The web client remains the product surface: a landing page
-with the scan form, live progress, reports with expandable evidence and coverage, guest or
-account-owned history, a session-aware account screen, PDF export and the System screen. Current
-capabilities:
+**Phase 10 complete - testing and quality assurance.** The application is covered by unit, route,
+integration, accuracy, security and performance suites: 510 tests across the API, web client and
+extension, 43 database tests against real PostgreSQL, a 34-case labelled detection corpus measured for
+precision and recall, HTTP hardening checks, and bounded-input performance budgets. Google sign-in is
+optional: a guest can scan, keep history and download a PDF without an account, and signing in moves
+the browser's existing scans into the account and keeps future history there. Current capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
 - Fastify API with environment validation, security headers, CORS and rate limiting.
@@ -43,7 +43,9 @@ capabilities:
   a session-aware account screen, and a responsive rail-to-bar layout.
 - A Manifest V3 Chrome extension with a minimal-permission popup that hands the active tab to the web
   app and starts one scan, without holding a second identity or calling the API itself.
-- Database integration tests against a separate `stackscan_test` database.
+- A four-project test suite: 510 API/web/extension tests with coverage floors, 43 PostgreSQL
+  integration tests, a 34-case labelled detection corpus measured for precision and recall, HTTP
+  security and cookie checks, and bounded-input performance budgets.
 - Local PostgreSQL and Redis via Docker Compose.
 
 See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.md) for the schema,
@@ -54,7 +56,8 @@ redaction, [`docs/BACKGROUND.md`](docs/BACKGROUND.md) for the scan lifecycle, re
 retention, [`docs/AUTH.md`](docs/AUTH.md) for Google OAuth, sessions, guest merge and PDF export,
 [`docs/FRONTEND.md`](docs/FRONTEND.md) for routes, client data flow and design rules, and
 [`docs/EXTENSION.md`](docs/EXTENSION.md) for the Chrome extension's launcher design, permissions and
-build steps.
+build steps, and [`docs/TESTING.md`](docs/TESTING.md) for the test strategy, coverage, accuracy,
+security and performance budgets.
 
 ## Requirements
 
@@ -143,6 +146,8 @@ read-only) in `apps/api/.env` for regular use; see [`docs/GITHUB.md`](docs/GITHU
 | `npm run lint` / `npm run lint:fix`     | ESLint (type-aware)                   |
 | `npm run format`                        | Prettier write                        |
 | `npm test`                              | Vitest (API + web + extension)        |
+| `npm run test:coverage`                 | Tests with coverage and floors        |
+| `npm run test:accuracy`                 | Detection precision/recall report     |
 | `npm run test:db`                       | Database tests (needs PostgreSQL)     |
 | `npm run services:up` / `services:down` | Docker Compose lifecycle              |
 | `npm run db:generate` / `db:validate`   | Prisma client and schema checks       |
@@ -171,6 +176,7 @@ docs              Blueprint, architecture, development notes
 - [`docs/FRONTEND.md`](docs/FRONTEND.md) - routes, client data flow, polling rules, design system, tests
 - [`docs/EXTENSION.md`](docs/EXTENSION.md) - Chrome launcher design, permissions, handoff, build and tests
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) - environment variables, commands, troubleshooting
+- [`docs/TESTING.md`](docs/TESTING.md) - test strategy, coverage, accuracy, security and performance
 
 ## Scope
 

@@ -110,6 +110,8 @@ The extension has its own optional build-time file, `apps/extension/.env` (templ
 | `npm run lint` / `npm run lint:fix`            | ESLint with type-aware rules                         |
 | `npm run format` / `npm run format:check`      | Prettier                                             |
 | `npm test` / `npm run test:watch`              | Vitest, API, web and extension projects              |
+| `npm run test:coverage`                        | The same suite with V8 coverage and floors           |
+| `npm run test:accuracy`                        | Printable detection precision/recall report          |
 | `npm run build`                                | Production build of web and extension workspaces     |
 | `npm run services:up`                          | `docker compose up -d --wait` (blocks until healthy) |
 | `npm run services:status`                      | `docker compose ps`                                  |
@@ -605,7 +607,11 @@ loaded; loading the repository root instead of `apps/extension/dist` produces a 
 
 ## Tests
 
-`npm test` runs three Vitest projects from one root config:
+[`TESTING.md`](TESTING.md) is the full reference for strategy, coverage, accuracy, security and
+performance. This section is the short version.
+
+`npm test` runs three default Vitest projects from one root config; the database suite is a fourth,
+separate project:
 
 - **`api`** (Node): environment validation, health/readiness contracts, the error envelope, security
   headers, version drift, database error translation, the fingerprint engine, the website scanner
@@ -657,11 +663,28 @@ PostgreSQL can prove:
   late failure not overwriting a completed report;
 - guest history ordering, cursor pages across timestamp ties, cross-guest cursor isolation, detection
   counts and failure codes;
-- 30-day retention deleting only old scans and cascading detections and evidence.
+- 30-day retention deleting only old scans and cascading detections and evidence;
+- the end-to-end flow from HTTP creation through the queue id and worker processor to a completed
+  report, a valid PDF and history, with a second guest receiving `404` for the same scan.
 
 Test files share one database, so `fileParallelism` is disabled and each test truncates all tables
 first. The tests exercise the migration SQL, not a schema pushed from the Prisma schema, which is why
 they also catch a missing CHECK constraint.
+
+### Accuracy, security and performance
+
+The same API project also contains three focused suites:
+
+- `test/accuracy/` runs a 34-case labelled corpus of recorded observations and enforces precision and
+  recall of at least 0.95 with an exact set match. `npm run test:accuracy` prints the measured numbers.
+- `test/security/http.test.ts` asserts Helmet headers, the exact CORS allowlist, global and per-route
+  rate limits, the 1 MiB body cap, the uniform error envelope and production cookie flags.
+- `test/performance/budgets.test.ts` measures a 1 MiB HTML document, the 5,000-observation cap and a
+  100-detection PDF. Budgets are generous on purpose: they catch algorithmic regressions, not CI
+  variance, and are not a load test.
+
+The database suite adds `test/db/flow.test.ts`, which is the automated end-to-end proof described
+above.
 
 ## Current limitations
 
@@ -694,5 +717,6 @@ they also catch a missing CHECK constraint.
   published to the Chrome Web Store.
 - The unpacked extension was verified from its built artifact with a stubbed `chrome` API. Confirming
   that a real Chrome profile grants the active URL through `activeTab` remains a manual check.
-- `npm audit` reports three high advisories on the Prisma CLI's `effect` dependency (development
-  tooling, not shipped). The offered automatic fix downgrades Prisma to 6.12.0, so it is deferred.
+- `npm audit` reports four advisories (one low, three high), all in the Prisma CLI/development
+  dependency chain, not in shipped source. The offered automatic fix downgrades Prisma across a major
+  version, so it is deferred.

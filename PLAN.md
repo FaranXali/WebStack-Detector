@@ -477,3 +477,51 @@ history without weakening scanning, plus a server-rendered PDF of a completed re
 Public or shareable reports, email/password accounts, additional identity providers, account
 deletion or data export UI, roles and permissions, organisation accounts, PDF templates or branding
 options, and PDF generation for incomplete or failed scans.
+
+## Phase 10 - Testing and quality assurance
+
+**Objective:** prove the application behaves as designed, make regressions fail loudly, and measure
+detection quality rather than asserting it.
+
+### Work items
+
+- [x] Coverage tooling with `@vitest/coverage-v8`, scoped to `apps/*/src` and `packages/*/src`, with
+      generated Prisma code, entrypoints and declarations excluded
+- [x] Coverage floors below the measured baseline: statements 81, branches 77, functions 78, lines 84
+- [x] Labelled detection corpus of 34 cases: the ten whole-stack scenarios plus technology coverage,
+      hard negatives, lookalike assets and cross-source negatives
+- [x] Precision, recall, F1, false-positive and false-negative metrics; budgets of 0.95 for precision
+      and recall and an exact set match for every case
+- [x] Printable `npm run test:accuracy` report showing the measured numbers and any mismatches
+- [x] Security suite for Helmet headers, the exact CORS allowlist, global rate limiting, the body cap,
+      the error envelope and production cookie flags
+- [x] Performance budgets for a 1 MiB HTML document, the 5,000-observation cap and a 100-detection PDF
+- [x] Database integration flow: HTTP creation → queue id → processor → report → PDF → history, plus
+      cross-guest `404`
+- [x] Documentation: `docs/TESTING.md`; README, plan, architecture and development updates
+
+### Acceptance criteria
+
+- [x] `npm test` passes: 42 files, 510 tests across API, web and extension.
+- [x] `npm run test:coverage` passes with coverage floors enforced; measured 82.48% statements,
+      79.20% branches, 79.58% functions and 85.15% lines.
+- [x] `npm run test:db` passes: 5 files, 43 tests against real PostgreSQL, including the end-to-end
+      flow.
+- [x] `npm run test:accuracy` reports 34 cases, 47 true positives, 0 false positives, 0 false
+      negatives, and 100% precision, recall and F1 with an exact match for every case.
+- [x] Security tests cover the observable boundary and the module-level SSRF, redirect, ownership and
+      cookie policy.
+- [x] Performance budgets pass on bounded worst-case inputs.
+- [x] `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm run build` pass.
+- [ ] Live Google sign-in remains unverified because no Cloud Console credentials are configured.
+- [ ] A real Chrome profile loading the unpacked extension remains a manual check.
+- [ ] The corpus is recorded observations, not live network traffic; live-site and repository spot
+      checks remain manual.
+- [ ] Load/soak testing and deployed-environment verification remain for Phase 11.
+
+### Explicitly out of scope in Phase 10
+
+Live end-to-end OAuth with real credentials, browser automation in Chrome, live-crawl accuracy
+datasets, load and soak testing, chaos testing, penetration testing, visual regression testing and
+production monitoring. These require external services, credentials or infrastructure that belong to
+deployment verification, not the local suite.

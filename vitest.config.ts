@@ -38,5 +38,29 @@ export default defineConfig({
         },
       },
     ],
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'json-summary', 'html'],
+      reportsDirectory: './coverage',
+      // Source only: generated Prisma code and process entrypoints are not
+      // meaningful coverage targets. Persistence is covered by the separate
+      // database suite (npm run test:db).
+      include: ['apps/*/src/**/*.{ts,tsx}', 'packages/*/src/**/*.{ts,tsx}'],
+      exclude: [
+        '**/*.d.ts',
+        'apps/api/src/generated/**',
+        'apps/api/src/index.ts',
+        'apps/api/src/worker/index.ts',
+        'apps/*/src/main.tsx',
+      ],
+      // Floors, not aspirational targets: they are a few points below the
+      // measured baseline so a real regression fails while small refactors pass.
+      thresholds: {
+        statements: 81,
+        branches: 77,
+        functions: 78,
+        lines: 84,
+      },
+    },
   },
 })

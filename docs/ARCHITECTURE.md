@@ -297,6 +297,30 @@ stackscan_guest ──▶ owner: { kind: 'guest', guestId }
 `docs/AUTH.md` documents Cloud Console setup, cookies, endpoints, merge semantics and the manual
 verification gap for live Google credentials.
 
+## Testing architecture (Phase 10)
+
+Tests are split by what they need to run, not by feature:
+
+- **Pure unit and route tests** run in the default suite with no infrastructure. Network transports
+  are injected, `buildServer({ config, services })` accepts fake services, and `fastify.inject()`
+  avoids open ports. This is what keeps `npm test` fast and reliable on any machine.
+- **Database tests** (`vitest.db.config.ts`) are a separate project against `stackscan_test`. They
+  exercise the migration SQL and PostgreSQL constraints, which a mocked repository cannot prove.
+- **The accuracy corpus** is a labelled set of normalized observations, independent of the network.
+  It sits on top of the same detection engine used by both scanners, so precision and recall measure
+  the production matcher rather than a test-only reimplementation.
+- **Security tests** assert observable boundary behaviour (headers, CORS, limits, cookies) and module
+  policy (SSRF, redirects, ownership). They complement, rather than replace, a deployed-environment
+  review.
+- **Performance tests** use bounded worst-case inputs with generous budgets. They are regression
+  guards, not capacity tests.
+
+The dependency rule is unchanged: tests may import any module, but no production module imports a
+test helper. The real catalogue is used through `test/fingerprint/test-catalogue.ts`, which assigns
+synthetic ids so unit tests need no database.
+
+`docs/TESTING.md` is the detailed reference.
+
 ## Data model
 
 The relational model is documented in [`DATABASE.md`](DATABASE.md). Three properties matter at the

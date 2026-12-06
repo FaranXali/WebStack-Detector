@@ -15,7 +15,8 @@
     "db:migrate": "prisma migrate dev",
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
-    "test:db": "tsx test/db/prepare.ts && vitest run --config vitest.db.config.ts"
+    "test:db": "tsx test/db/prepare.ts && vitest run --config vitest.db.config.ts",
+    "accuracy": "tsx test/accuracy/report.ts"
   },
   "dependencies": {
     "@fastify/cookie": "11.1.5",
