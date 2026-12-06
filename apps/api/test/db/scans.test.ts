@@ -126,6 +126,7 @@ describe('scan ownership and lifecycle', () => {
       id: created.id,
       target: 'https://example.com/',
       scanType: 'WEBSITE',
+      userId: null,
       guestId,
     })
 

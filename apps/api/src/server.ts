@@ -5,12 +5,15 @@ import type { AppConfig } from './config/env'
 import { loggerOptions } from './lib/logger'
 import { errorHandlerPlugin } from './plugins/error-handler'
 import { createSecurityPlugin } from './plugins/security'
+import { authRoutes } from './routes/auth'
 import { healthRoutes } from './routes/health'
 import { previewRoutes } from './routes/preview'
 import { scanRoutes } from './routes/scans'
 import { systemRoutes } from './routes/system'
+import { createAuthService, type AuthService } from './services/auth'
 import { createDatabaseService, type DatabaseService } from './services/database'
 import { createDetectionService, type DetectionService } from './services/detection'
+import { createGoogleOAuthClient } from './services/google-oauth'
 import { createScanQueue, type ScanQueueService } from './services/queue'
 import { createRedisService, type RedisService } from './services/redis'
 import { createScanService, type ScanService } from './services/scans'
@@ -27,6 +30,7 @@ export interface BuildServerOptions {
     detection?: DetectionService
     queue?: ScanQueueService
     scans?: ScanService
+    auth?: AuthService
   }
   startedAt?: Date
 }
@@ -71,6 +75,15 @@ export async function buildServer({
         cache: app.redis,
       }),
   )
+  app.decorate(
+    'auth',
+    services?.auth ??
+      createAuthService({
+        config,
+        google: config.googleOAuth === null ? null : createGoogleOAuthClient(config.googleOAuth),
+        database: app.database,
+      }),
+  )
 
   app.addHook('onClose', async () => {
     // Close everything even if one fails, then let Fastify surface the outcome.
@@ -82,6 +95,7 @@ export async function buildServer({
   await app.register(errorHandlerPlugin)
   await app.register(healthRoutes)
   await app.register(systemRoutes, { prefix: API_PREFIX })
+  await app.register(authRoutes, { prefix: API_PREFIX })
   await app.register(previewRoutes, { prefix: API_PREFIX })
   await app.register(scanRoutes, { prefix: API_PREFIX })
 

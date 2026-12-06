@@ -31,6 +31,7 @@
     "fastify-plugin": "6.0.1",
     "ioredis": "6.0.0",
     "node-html-parser": "9.0.7",
+    "pdf-lib": "^1.17.1",
     "pg": "8.23.1",
     "pino": "10.4.0",
     "undici": "8.12.4",

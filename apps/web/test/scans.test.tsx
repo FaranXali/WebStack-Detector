@@ -250,6 +250,10 @@ describe('Scan report', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: 'example.com' }),
     ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /download pdf/i })).toHaveAttribute(
+      'href',
+      '/api/v1/scans/scan-1/report.pdf',
+    )
     expect(screen.getByText('Next.js')).toBeInTheDocument()
     expect(screen.getByText('v14.2.3')).toBeInTheDocument()
     expect(screen.getByText('HIGH')).toBeInTheDocument()

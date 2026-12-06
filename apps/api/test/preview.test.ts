@@ -25,6 +25,14 @@ const database: DatabaseService = {
   completeScan: () => Promise.resolve(),
   failScan: () => Promise.resolve(),
   deleteScansOlderThan: () => Promise.resolve(0),
+  getScanForOwner: () => Promise.resolve(null),
+  listScansForOwner: () => Promise.resolve({ scans: [], nextCursor: null }),
+  upsertUserByGoogle: () => Promise.resolve(null),
+  createSession: () => Promise.resolve(),
+  findUserBySessionHash: () => Promise.resolve(null),
+  deleteSession: () => Promise.resolve(),
+  mergeGuestScans: () => Promise.resolve(0),
+  deleteExpiredSessions: () => Promise.resolve(0),
   close: () => Promise.resolve(),
 }
 

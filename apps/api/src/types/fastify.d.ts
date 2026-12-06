@@ -1,4 +1,5 @@
 import type { AppConfig } from '../config/env'
+import type { AuthService } from '../services/auth'
 import type { DatabaseService } from '../services/database'
 import type { DetectionService } from '../services/detection'
 import type { ScanQueueService } from '../services/queue'
@@ -14,5 +15,6 @@ declare module 'fastify' {
     detection: DetectionService
     queue: ScanQueueService
     scans: ScanService
+    auth: AuthService
   }
 }

@@ -4,6 +4,7 @@ import { PageHeader } from '../../components/layout/PageHeader'
 import { Button } from '../../components/ui/Button'
 import { DataRow } from '../../components/ui/DataRow'
 import { Section } from '../../components/ui/Section'
+import { reportPdfUrl } from '../../lib/api-client'
 import { elapsedSeconds, formatDateTime, formatDuration, formatTargetLabel } from '../../lib/format'
 import { useDocumentTitle } from '../../lib/use-document-title'
 import { DetectionList } from './DetectionList'
@@ -169,12 +170,22 @@ export function ScanReportPage() {
         title={label}
         description={report.target}
         actions={
-          <Link
-            to="/"
-            className="border-line text-ink-muted hover:border-line-strong hover:bg-raised hover:text-ink text-2xs rounded-sm border px-2.5 py-1.5 font-mono tracking-[0.08em] uppercase transition-colors duration-150"
-          >
-            New scan
-          </Link>
+          <div className="flex items-center gap-2">
+            {report.status === 'COMPLETED' ? (
+              <a
+                href={reportPdfUrl(report.id)}
+                className="border-line text-ink-muted hover:border-line-strong hover:bg-raised hover:text-ink text-2xs rounded-sm border px-2.5 py-1.5 font-mono tracking-[0.08em] uppercase transition-colors duration-150"
+              >
+                Download PDF
+              </a>
+            ) : null}
+            <Link
+              to="/"
+              className="border-line text-ink-muted hover:border-line-strong hover:bg-raised hover:text-ink text-2xs rounded-sm border px-2.5 py-1.5 font-mono tracking-[0.08em] uppercase transition-colors duration-150"
+            >
+              New scan
+            </Link>
+          </div>
         }
       />
 

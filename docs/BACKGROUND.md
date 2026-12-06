@@ -122,9 +122,16 @@ list endpoint does not create a cookie just to render an empty state. Unknown qu
 invalid limit are `400 invalid_request`. Responses are `Cache-Control: no-store` because a new scan or
 a status change must be visible immediately; only full terminal reports use the Redis cache.
 
-## Ownership: the guest cookie
+## Ownership: session, then guest cookie
 
-Authentication is Phase 9. Until then a scan is owned by an opaque random value in an HttpOnly cookie:
+A scan has exactly one owner: an account (`userId`) or a browser (`guestId`). Routes resolve in this
+order:
+
+1. A valid `stackscan_session` session → `{ kind: 'user', userId }`.
+2. A valid `stackscan_guest` cookie → `{ kind: 'guest', guestId }`.
+3. `POST /scans` only: issue a new guest id and cookie.
+
+The guest cookie remains the fallback when no session exists, including after sign-out:
 
 | Property | Value                                        |
 | -------- | -------------------------------------------- |
@@ -135,15 +142,19 @@ Authentication is Phase 9. Until then a scan is owned by an opaque random value 
 | Lifetime | one year                                     |
 
 There is no payload to sign: the token itself is the lookup key, and guessing 256 bits is not
-feasible. The database still enforces exactly one owner (guest or user) through its CHECK constraint.
+feasible. Sessions use the same idea with a stronger property: only a SHA-256 hash of the cookie token
+is stored, so a database read cannot be replayed as a login.
 
-`GET` filters by `(id, guestId)` in the query, so another guest's scan is indistinguishable from a
+`GET` filters by `(id, owner)` in the query, so another owner's scan is indistinguishable from a
 missing one — both return `404 not_found`. A malformed id or a missing cookie takes the same path, so
 there is nothing to enumerate.
 
-The cached report key includes the guest id (`stackscan:scan:<guestId>:<scanId>`). Without that,
-two guests polling the same scan id would share a cache entry; the key makes a cross-guest leak
-impossible even if an id leaks.
+The cached report key includes the owner namespace (`stackscan:scan:user:<userId>:<scanId>` or
+`stackscan:scan:guest:<guestId>:<scanId>`). Without that, two owners polling the same scan id would
+share a cache entry; the key makes a cross-owner leak impossible even if an id leaks.
+
+At sign-in the browser's guest scans move to the account in one `UPDATE`; the old guest cookie no
+longer owns them. See [`AUTH.md`](AUTH.md).
 
 ## Scan lifecycle
 
@@ -223,7 +234,7 @@ instead of crashing a report.
 A terminal report is cached in Redis for 60 seconds. Only `COMPLETED` and `FAILED` reports are
 cached: an in-progress report changes too quickly for a cache to be useful or safe.
 
-- Key: `stackscan:scan:<guestId>:<scanId>`
+- Key: `stackscan:scan:<owner>:<scanId>`, where owner is `user:<userId>` or `guest:<guestId>`
 - The worker deletes the key after completing or failing a scan, so a poller cannot see the previous
   state for the remaining TTL.
 - Every cache operation fails open. Redis being down costs a PostgreSQL read, never a failed request.
@@ -298,11 +309,17 @@ Live end-to-end verification (PostgreSQL, Redis, API and worker running) produce
 | `https://github.com/vercel/nextjs-subscription-payments` | `COMPLETED` in 2.9 s; 24 files, 35 skipped; Tailwind CSS (HIGH), Next.js 14.2.3, React |
 | `https://does-not-exist-stackscan.invalid`               | `FAILED` with `host_not_found`; worker logged `UnrecoverableError`, no retry           |
 | Same scan id from a different guest cookie               | `404 {"error":{"code":"not_found"}}`                                                   |
+| Same scan id from another account                        | `404 {"error":{"code":"not_found"}}`                                                   |
+| PDF requested before the scan completes                  | `409 {"error":{"code":"report_not_ready"}}`                                            |
 
 ## Known limitations
 
-- **Guest ownership is not authentication.** Clearing the cookie loses access to the scan; sharing
-  the cookie shares the scans. Phase 9 replaces this with Google sign-in and account-owned scans.
+- **Guest ownership is not authentication.** Clearing the cookie loses access to guest scans; sharing
+  the cookie shares them. Signing in with Google, when configured, moves those scans to the account
+  and future scans are account-owned. Sessions are opaque and server-side, but there is no device
+  management or session list UI.
+- **PDF export is functional, not branded.** Standard Helvetica/Courier fonts and WinAnsi mean a
+  non-Latin character becomes `?`; the web report remains the lossless view.
 - **No cancellation.** A queued or running scan cannot be stopped from the API.
 - **At-least-once delivery.** BullMQ may redeliver a job after a crash. Processing is idempotent, so
   the result is stable, but the scanner may run twice.

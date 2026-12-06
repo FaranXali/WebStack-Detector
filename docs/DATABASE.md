@@ -60,8 +60,9 @@ same vocabulary, which is what lets one engine serve both scanners.
 | `createdAt` | timestamp | default now                                     |
 | `updatedAt` | timestamp | updated by Prisma                               |
 
-Email uniqueness is case-sensitive at the database level. Normalization to lower case happens in the
-application when authentication is built (Phase 9); storing mixed case is not prevented today.
+Email uniqueness is case-sensitive at the database level. The Google client lower-cases the address
+before the user upsert, so accounts created through sign-in are stored consistently; other writers
+must do the same.
 
 ### `Scan`
 
@@ -92,6 +93,21 @@ than breaking a report.
 
 Deleting a user deletes their scans (and, by cascade, detections and evidence). Guest scans have no
 user row.
+
+### `Session`
+
+| Column      | Type      | Rules                               |
+| ----------- | --------- | ----------------------------------- |
+| `id`        | text      | primary key, cuid                   |
+| `userId`    | text      | FK → `User.id`, `ON DELETE CASCADE` |
+| `tokenHash` | text      | unique; SHA-256 of the cookie token |
+| `expiresAt` | timestamp | required, indexed                   |
+| `createdAt` | timestamp | default now                         |
+
+`tokenHash` is the only credential material stored. The raw token exists only in the HttpOnly
+`stackscan_session` cookie; a leaked table row cannot be replayed as a login. Expiry is checked in the
+query (`expiresAt > now()`), so an expired row stops being a session before housekeeping removes it.
+Deleting a user cascades to all their sessions.
 
 ### `Technology`
 
@@ -175,17 +191,18 @@ rules are retired.
 
 ## Indexes and why they exist
 
-| Index                                                                                            | Purpose                                      |
-| ------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| `Scan(userId, createdAt)`                                                                        | “my scans, newest first”                     |
-| `Scan(guestId, createdAt)`                                                                       | guest history, newest first and cursor pages |
-| `Scan(status)`                                                                                   | polling for in-progress scans                |
-| `Scan(createdAt)`                                                                                | 30-day retention sweep                       |
-| `Technology(name)`                                                                               | catalogue search                             |
-| `Subcategory(categoryId)`, `TechnologyCategory(categoryId)`, `TechnologyCategory(subcategoryId)` | category listings                            |
-| `Fingerprint(technologyId)`, `Fingerprint(type)`, `Fingerprint(source)`, `Fingerprint(enabled)`  | rule selection during a scan                 |
-| `Detection(scanId)`, `Detection(technologyId)`, `Detection(confidenceLevel)`                     | report assembly and filtering                |
-| `Evidence(detectionId)`, `Evidence(fingerprintId)`                                               | evidence panels and rule impact analysis     |
+| Index                                                                                            | Purpose                                        |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| `Scan(userId, createdAt)`                                                                        | “my scans, newest first”                       |
+| `Scan(guestId, createdAt)`                                                                       | guest history, newest first and cursor pages   |
+| `Scan(status)`                                                                                   | polling for in-progress scans                  |
+| `Scan(createdAt)`                                                                                | 30-day retention sweep                         |
+| `Technology(name)`                                                                               | catalogue search                               |
+| `Subcategory(categoryId)`, `TechnologyCategory(categoryId)`, `TechnologyCategory(subcategoryId)` | category listings                              |
+| `Fingerprint(technologyId)`, `Fingerprint(type)`, `Fingerprint(source)`, `Fingerprint(enabled)`  | rule selection during a scan                   |
+| `Detection(scanId)`, `Detection(technologyId)`, `Detection(confidenceLevel)`                     | report assembly and filtering                  |
+| `Evidence(detectionId)`, `Evidence(fingerprintId)`                                               | evidence panels and rule impact analysis       |
+| `Session(tokenHash)` (unique), `Session(userId)`, `Session(expiresAt)`                           | session lookup, per-user cleanup, expiry sweep |
 
 ## Retention
 
@@ -243,6 +260,28 @@ CREATE INDEX "Scan_guestId_createdAt_idx" ON "Scan"("guestId", "createdAt");
 The leading `guestId` keeps every existing guest lookup covered, so no separate single-column index
 is needed.
 
+The Phase 9 migration is `20261202030011_auth_sessions`. It adds the session table and its lookup
+indexes; the `User` table already existed from the initial schema:
+
+```sql
+CREATE TABLE "Session" (
+  "id" TEXT NOT NULL,
+  "userId" TEXT NOT NULL,
+  "tokenHash" TEXT NOT NULL,
+  "expiresAt" TIMESTAMP(3) NOT NULL,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "Session_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX "Session_tokenHash_key" ON "Session"("tokenHash");
+CREATE INDEX "Session_userId_idx" ON "Session"("userId");
+CREATE INDEX "Session_expiresAt_idx" ON "Session"("expiresAt");
+ALTER TABLE "Session" ADD CONSTRAINT "Session_userId_fkey"
+  FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+```
+
+The guest-to-user merge is a single `UPDATE` that changes both owner columns, so the owner-XOR CHECK
+constraint is satisfied on the final row:
+
 `prisma migrate dev` uses a shadow database to diff the schema. The local PostgreSQL user is a
 superuser, so it can create that database. In an environment with a restricted user, provide
 `shadowDatabaseUrl` in `prisma.config.ts`.
@@ -295,6 +334,9 @@ Covered rules:
 - metadata persistence and a late failure not overwriting a completed report;
 - guest history ordering, cursor pagination across timestamp ties, cross-guest cursor isolation,
   detection counts and failure codes;
-- retention deleting only scans older than the cutoff and cascading their results.
+- retention deleting only scans older than the cutoff and cascading their results;
+- Google user upsert, re-login, email linking and a conflicting Google identity;
+- session hashing/lookup, expiry, per-session sign-out, housekeeping and cascade on user deletion;
+- guest scan merge, owner-scoped reads after the merge and cross-owner cursor isolation.
 
 The tests never touch the development database.

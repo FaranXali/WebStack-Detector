@@ -11,13 +11,14 @@ logic.
 
 ## Routes
 
-| Route         | Screen      | Data                                                         |
-| ------------- | ----------- | ------------------------------------------------------------ |
-| `/`           | Landing     | Scan form, five most recent guest scans, coverage facts      |
-| `/history`    | History     | Paginated guest scans (20 per page)                          |
-| `/scans/:id`  | Scan report | One report: status, detections, evidence, coverage, timeline |
-| `/system`     | System      | Live dependency and runtime state from `GET /api/v1/system`  |
-| anything else | Not found   | Static explanation with links back to the product            |
+| Route         | Screen      | Data                                                              |
+| ------------- | ----------- | ----------------------------------------------------------------- |
+| `/`           | Landing     | Scan form, five most recent scans, coverage facts                 |
+| `/history`    | History     | Paginated scans for the current owner (20 per page)               |
+| `/scans/:id`  | Scan report | One report: status, detections, evidence, coverage, timeline, PDF |
+| `/account`    | Account     | Session state, Google sign-in, identity, sign-out                 |
+| `/system`     | System      | Live dependency and runtime state from `GET /api/v1/system`       |
+| anything else | Not found   | Static explanation with links back to the product                 |
 
 `BrowserRouter` owns the URL. In development Vite serves the SPA and proxies `/api` to the API. In a
 deployed static host the server must rewrite unknown paths to `index.html`, otherwise a direct visit
@@ -39,9 +40,29 @@ The API stores the scan; the worker performs it. Closing the report page does no
 History is a separate read: `GET /api/v1/scans?limit=&cursor=` returns summaries with a cursor, so the
 client never holds an offset that goes stale when a new scan arrives.
 
-The guest cookie (`stackscan_guest`, HttpOnly) is the owner. The client does no ownership checks: it
-sends the cookie, and the API answers `404` for a scan owned by a different browser. Clearing cookies
-therefore hides the history; that is honest guest behaviour, not a bug.
+The session cookie (`stackscan_session`, HttpOnly) is checked first, then the guest cookie
+(`stackscan_guest`, HttpOnly). The client does no ownership checks: it sends whichever cookie the
+browser holds, and the API answers `404` for a scan owned by a different account or browser. Clearing
+cookies therefore hides guest history; that is honest behaviour, not a bug. Signing in merges guest
+scans into the account.
+
+## Account and session state
+
+`AuthProvider` wraps the router and calls `GET /api/v1/auth/me` once on load. It exposes
+`{ user, configured }`, a loading flag, a refresh action and sign-out. A failed lookup is treated as an
+anonymous session so the rest of the app keeps working when the API is down.
+
+- The rail footer shows the current owner (`Guest session` or the account email) and links to
+  `/account`; the same route appears in the mobile navigation.
+- `/account` has explicit states: reading the session, signed in, guest with sign-in available, guest
+  with sign-in unconfigured, and the `?auth=ok|denied|error` result of a callback.
+- **Continue with Google** is a normal anchor to `/api/v1/auth/google`, not a fetch: the browser must
+  follow Google and receive the API's session cookie. Sign-out is a `POST /auth/logout` followed by a
+  refresh.
+- A completed report exposes **Download PDF**, an anchor to `/api/v1/scans/:id/report.pdf`. The browser
+  sends the same cookie; the API performs the owner check.
+
+See [`AUTH.md`](AUTH.md) for the server flow and security properties.
 
 ## Extension handoff
 
@@ -149,10 +170,13 @@ should be rechecked visually after style changes.
 
 ## Limitations
 
-- Guest history is browser-local until Phase 9 adds accounts.
+- Guest history is browser-local; signing in with Google (when the server is configured) moves it to
+  the account and keeps future history there. Live Google sign-in is not verified here because no
+  credentials are configured.
 - History does not auto-refresh; a running scan updates its count only when the list is refreshed or
   the page is reopened.
-- There is no PDF export or public sharing (Phase 9).
+- PDF export exists for completed scans. There is no public or shareable report link, and the PDF uses
+  standard fonts, so unsupported characters appear as `?`.
 - No offline mode or service worker.
 - No realtime transport: progress is polling by design.
 - The Chrome extension only launches a scan in the web app; it does not call the API, read page

@@ -1,3 +1,4 @@
+import { AccountAction } from './AccountAction'
 import { StackMark } from './StackMark'
 import { WorkspaceNav } from './WorkspaceNav'
 
@@ -15,9 +16,11 @@ export function Rail() {
 
       <WorkspaceNav variant="rail" />
 
-      <div className="border-line mt-auto border-t px-5 py-4">
+      <AccountAction />
+
+      <div className="border-line border-t px-5 py-4">
         <p className="text-ink-faint text-[10px] font-medium tracking-[0.14em] uppercase">Build</p>
-        <p className="text-ink-muted mt-1.5 font-mono text-[11px]">phase 7 · frontend</p>
+        <p className="text-ink-muted mt-1.5 font-mono text-[11px]">phase 9 · accounts</p>
         <p className="text-ink-faint mt-1 font-mono text-[11px]">local environment</p>
       </div>
     </aside>

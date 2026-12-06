@@ -4,6 +4,7 @@ import type {
   CreateScanResponse,
   ScanListResponse,
   ScanReport,
+  SessionResponse,
   SystemOverview,
 } from '@stackscan/shared'
 
@@ -91,4 +92,33 @@ export function listScans(
   const query = params.size > 0 ? `?${params.toString()}` : ''
 
   return requestJson<ScanListResponse>(`/api/v1/scans${query}`, { signal })
+}
+
+/** The current session. `user` is null for a guest. */
+export function fetchSession(signal?: AbortSignal): Promise<SessionResponse> {
+  return requestJson<SessionResponse>('/api/v1/auth/me', { signal })
+}
+
+/**
+ * Sign-in is a full-page navigation, not a fetch: the browser must follow the
+ * Google redirect and receive the session cookie from the API.
+ */
+export function googleSignInUrl(): string {
+  return '/api/v1/auth/google'
+}
+
+export async function signOut(): Promise<void> {
+  const response = await fetch('/api/v1/auth/logout', {
+    method: 'POST',
+    headers: { accept: 'application/json' },
+  })
+
+  if (!response.ok) {
+    throw new ApiRequestError(await readErrorMessage(response), response.status)
+  }
+}
+
+/** The PDF is served by the API and keeps the same owner check as the report. */
+export function reportPdfUrl(id: string): string {
+  return `/api/v1/scans/${encodeURIComponent(id)}/report.pdf`
 }

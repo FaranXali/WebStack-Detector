@@ -5,6 +5,7 @@ const NAV_ITEMS = [
   { label: 'Scan', to: '/', end: true },
   { label: 'History', to: '/history', end: false },
   { label: 'System', to: '/system', end: false },
+  { label: 'Account', to: '/account', end: false },
 ] as const
 
 /**

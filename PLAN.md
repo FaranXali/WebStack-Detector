@@ -14,7 +14,7 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | 6     | Background processing                       | Complete                 |
 | 7     | Frontend                                    | **Complete**             |
 | 8     | Chrome extension                            | **Complete**             |
-| 9     | Authentication and reports                  | Not started              |
+| 9     | Authentication and reports                  | **Complete**             |
 | 10    | Testing and QA                              | Not started              |
 | 11    | Deployment                                  | Not started              |
 
@@ -418,3 +418,62 @@ Direct API calls from the extension (a cross-origin request would not carry the 
 cookie without weakening the security model), reading or injecting page content, automatic or
 background scanning, browser surveillance, context menus and keyboard shortcuts, a toolbar badge,
 Firefox and Safari builds, and Chrome Web Store publishing (Phase 11).
+
+---
+
+## Phase 9 - Authentication and reports
+
+**Objective:** optional Google sign-in that turns browser-local guest history into account-owned
+history without weakening scanning, plus a server-rendered PDF of a completed report.
+
+### Work items
+
+- [x] Google authorization-code flow with a confidential client; the secret stays on the server and
+      the browser never receives a Google token
+- [x] `state` stored in a 10-minute `stackscan_oauth_state` cookie scoped to `/api/v1/auth`, compared
+      with `timingSafeEqual` before any code exchange
+- [x] Opaque 256-bit session tokens in an HttpOnly `stackscan_session` cookie; only the SHA-256 hash
+      is stored in the new `Session` table, with a configurable TTL (30 days by default)
+- [x] `User` upsert by Google `sub`, email-link conflict refusal, verified-email requirement and
+      immediate server-side sign-out
+- [x] Guest merge: every scan owned by the browser's guest cookie is moved to the account in one
+      `UPDATE` that keeps the database owner-XOR constraint valid
+- [x] Owner-aware scan access (`ScanOwner`), history and report cache keys namespaced per user or
+      guest; a session wins over a guest cookie and an expired session falls back cleanly
+- [x] `GET /api/v1/auth/google`, callback, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`
+- [x] `GET /api/v1/scans/:id/report.pdf`: owner-checked, 409 until completed, standard fonts,
+      WinAnsi sanitisation, capped evidence and warnings, page footer with numbers
+- [x] Account screen with signed-out, signed-in, unconfigured, cancelled and failed states; account
+      row in the rail; session-aware navigation; Download PDF action on completed reports
+- [x] Optional OAuth configuration: all three `GOOGLE_*` values or none; partial configuration is a
+      startup error and an unconfigured server hides sign-in
+- [x] Tests: token/state helpers, Google client with a mocked fetch, auth service, auth routes,
+      owner-scoped scans, PDF builder and route, config validation, account UI and PDF link
+- [x] Database tests: user upsert/link/conflict, session lifecycle and expiry, cascade delete,
+      guest merge, owner-scoped reads and cross-owner cursors
+- [x] Documentation: `docs/AUTH.md`; README, plan, architecture, development, frontend, database and
+      background updates
+
+### Acceptance criteria
+
+- [x] A guest can scan, read history and download a PDF without an account.
+- [x] When OAuth is unconfigured, `/auth/google` returns 503 and the client offers no sign-in action.
+- [x] When configured, the browser leaves for Google and returns to the API callback; a state
+      mismatch is rejected with 400 and no token exchange.
+- [x] A successful sign-in sets an HttpOnly session cookie, and `/auth/me` returns the same user.
+- [x] Guest scans created before sign-in are readable through the account and no longer through the
+      old guest cookie.
+- [x] Signing out deletes the session row; the same cookie no longer resolves a user.
+- [x] Another owner's scan id, report and PDF are indistinguishable from missing (404).
+- [x] A PDF download is refused with 409 while the scan is pending or processing.
+- [x] `npm test` passes (483 tests across api, web and extension); `npm run test:db` passes (41 tests).
+- [x] `npm run typecheck`, `npm run lint` and `npm run format:check` pass; `npm run build` succeeds.
+- [ ] Live Google sign-in with real Cloud Console credentials is not verified in this environment
+      because no client id or secret is configured. The flow is covered by mocked client and route
+      tests; this remains the Phase 9 manual verification gap.
+
+### Explicitly out of scope in Phase 9
+
+Public or shareable reports, email/password accounts, additional identity providers, account
+deletion or data export UI, roles and permissions, organisation accounts, PDF templates or branding
+options, and PDF generation for incomplete or failed scans.

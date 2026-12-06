@@ -4,8 +4,9 @@ import {
   type ScanListResponse,
   type ScanReport,
 } from '@stackscan/shared'
-import type { FastifyPluginCallback } from 'fastify'
+import type { FastifyInstance, FastifyPluginCallback, FastifyRequest } from 'fastify'
 import { z } from 'zod'
+import { SESSION_COOKIE_NAME } from '../lib/auth'
 import { AppError } from '../lib/errors'
 import {
   GUEST_COOKIE_MAX_AGE_SECONDS,
@@ -13,8 +14,10 @@ import {
   createGuestId,
   isValidGuestId,
 } from '../lib/guest'
+import type { ScanOwner } from '../lib/owner'
 import { parseRepositoryUrl } from '../scanner/github/repository'
 import { parseTargetUrl } from '../scanner/website/url-policy'
+import { renderReportPdf } from '../services/report-pdf'
 
 /**
  * Asynchronous scan endpoints.
@@ -45,6 +48,44 @@ const CREATE_SCAN_RATE_LIMIT = { max: 10, timeWindow: 60_000 }
 /** Polling is cheap, but a stuck client must not hammer the API. */
 const READ_SCAN_RATE_LIMIT = { max: 120, timeWindow: 60_000 }
 
+/** PDF rendering is cheap but not free; a download cannot be a polling loop. */
+const REPORT_RATE_LIMIT = { max: 20, timeWindow: 60_000 }
+
+interface ResolvedOwner {
+  owner: ScanOwner | null
+  /** Set when a new guest cookie must be written on this response. */
+  newGuestId: string | null
+}
+
+/**
+ * A session wins over a guest cookie. If the session is absent or expired, the
+ * guest cookie still owns whatever history that browser built before signing in.
+ */
+async function resolveOwner(
+  app: FastifyInstance,
+  request: FastifyRequest,
+  createGuest: boolean,
+): Promise<ResolvedOwner> {
+  const sessionToken = request.cookies[SESSION_COOKIE_NAME]
+
+  if (sessionToken) {
+    const user = await app.auth.resolveUser(sessionToken)
+    if (user !== null) {
+      return { owner: { kind: 'user', userId: user.id }, newGuestId: null }
+    }
+  }
+
+  const existingGuestId = request.cookies[GUEST_COOKIE_NAME]
+  if (isValidGuestId(existingGuestId)) {
+    return { owner: { kind: 'guest', guestId: existingGuestId }, newGuestId: null }
+  }
+
+  if (!createGuest) return { owner: null, newGuestId: null }
+
+  const guestId = createGuestId()
+  return { owner: { kind: 'guest', guestId }, newGuestId: guestId }
+}
+
 export const scanRoutes: FastifyPluginCallback = (app) => {
   app.post(
     '/scans',
@@ -71,11 +112,10 @@ export const scanRoutes: FastifyPluginCallback = (app) => {
           ? parseRepositoryUrl(parsed.data.target).repositoryUrl
           : parseTargetUrl(parsed.data.target).url.toString()
 
-      const existingGuestId = request.cookies[GUEST_COOKIE_NAME]
-      const guestId = isValidGuestId(existingGuestId) ? existingGuestId : createGuestId()
+      const resolved = await resolveOwner(app, request, true)
 
-      if (guestId !== existingGuestId) {
-        reply.setCookie(GUEST_COOKIE_NAME, guestId, {
+      if (resolved.newGuestId !== null) {
+        reply.setCookie(GUEST_COOKIE_NAME, resolved.newGuestId, {
           httpOnly: true,
           sameSite: 'lax',
           secure: app.config.isProduction,
@@ -84,10 +124,16 @@ export const scanRoutes: FastifyPluginCallback = (app) => {
         })
       }
 
+      // `resolveOwner(createGuest=true)` always yields an owner.
+      const owner = resolved.owner
+      if (owner === null) {
+        throw new AppError('owner_unavailable', 'Could not resolve a scan owner.', 500)
+      }
+
       const scan = await app.scans.create({
         type: parsed.data.type,
         target: canonicalTarget,
-        guestId,
+        owner,
       })
 
       const body: CreateScanResponse = {
@@ -119,14 +165,14 @@ export const scanRoutes: FastifyPluginCallback = (app) => {
 
       reply.header('Cache-Control', 'no-store')
 
-      // No cookie means no history yet: an empty page is a truthful answer and
-      // avoids creating a cookie just to render an empty state.
-      const guestId = request.cookies[GUEST_COOKIE_NAME]
-      if (!isValidGuestId(guestId)) {
+      // No session and no cookie means no history yet: an empty page is a
+      // truthful answer and avoids creating a cookie just to render it.
+      const { owner } = await resolveOwner(app, request, false)
+      if (owner === null) {
         return { scans: [], nextCursor: null }
       }
 
-      return app.scans.list(guestId, {
+      return app.scans.list(owner, {
         limit: query.data.limit,
         ...(query.data.cursor === undefined ? {} : { cursor: query.data.cursor }),
       })
@@ -138,15 +184,15 @@ export const scanRoutes: FastifyPluginCallback = (app) => {
     { config: { rateLimit: READ_SCAN_RATE_LIMIT } },
     async (request, reply): Promise<ScanReport> => {
       const id = scanIdSchema.safeParse((request.params as { id?: unknown }).id)
-      const guestId = request.cookies[GUEST_COOKIE_NAME]
+      const { owner } = await resolveOwner(app, request, false)
 
-      // A malformed id, a missing cookie and another guest's scan all look the
-      // same from outside: there is nothing to enumerate.
-      if (!id.success || !isValidGuestId(guestId)) {
+      // A malformed id, no owner and another owner's scan all look the same
+      // from outside: there is nothing to enumerate.
+      if (!id.success || owner === null) {
         throw new AppError('not_found', 'Scan not found.', 404)
       }
 
-      const report = await app.scans.get(id.data, guestId)
+      const report = await app.scans.get(id.data, owner)
       if (report === null) {
         throw new AppError('not_found', 'Scan not found.', 404)
       }
@@ -158,6 +204,41 @@ export const scanRoutes: FastifyPluginCallback = (app) => {
       }
 
       return report
+    },
+  )
+
+  app.get(
+    '/scans/:id/report.pdf',
+    { config: { rateLimit: REPORT_RATE_LIMIT } },
+    async (request, reply) => {
+      const id = scanIdSchema.safeParse((request.params as { id?: unknown }).id)
+      const { owner } = await resolveOwner(app, request, false)
+
+      if (!id.success || owner === null) {
+        throw new AppError('not_found', 'Scan not found.', 404)
+      }
+
+      const report = await app.scans.get(id.data, owner)
+      if (report === null) {
+        throw new AppError('not_found', 'Scan not found.', 404)
+      }
+
+      if (report.status !== 'COMPLETED') {
+        throw new AppError(
+          'report_not_ready',
+          'The report can be downloaded once the scan has completed.',
+          409,
+        )
+      }
+
+      const pdf = await renderReportPdf(report)
+
+      return reply
+        .status(200)
+        .header('Content-Type', 'application/pdf')
+        .header('Content-Disposition', `attachment; filename="stackscan-${report.id}.pdf"`)
+        .header('Cache-Control', 'no-store')
+        .send(Buffer.from(pdf))
     },
   )
 }

@@ -10,11 +10,12 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 8 complete - Chrome extension.** The extension is a Manifest V3 launcher: it reads the active
-tab URL with the `activeTab` permission and opens the web app with a one-click handoff, which creates
-the scan with the browser's existing guest cookie. The web client remains the product surface: a
-landing page with the scan form, live progress, reports with expandable evidence and coverage, guest
-history, and the System screen, all on the persisted scan API. Current capabilities:
+**Phase 9 complete - accounts and reports.** Google sign-in is optional: a guest can scan, keep
+history and download a PDF without an account, and signing in moves the browser's existing scans into
+the account and keeps future history there. The web client remains the product surface: a landing page
+with the scan form, live progress, reports with expandable evidence and coverage, guest or
+account-owned history, a session-aware account screen, PDF export and the System screen. Current
+capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
 - Fastify API with environment validation, security headers, CORS and rate limiting.
@@ -33,9 +34,13 @@ history, and the System screen, all on the persisted scan API. Current capabilit
   same scanners, and `GET /api/v1/scans/:id` polls a report with detections, evidence and coverage.
 - Guest ownership by HttpOnly cookie, three retries with exponential backoff, permanent-failure
   short-circuiting, a 60-second report cache and a daily 30-day retention job.
+- Optional Google OAuth with server-side opaque sessions (SHA-256 hashes only), constant-time state
+  checks, account-owned scans, guest-to-account merge at sign-in and owner-scoped history and cache.
+- Server-rendered PDF reports for completed scans, using standard fonts, WinAnsi sanitisation and
+  capped evidence, behind the same owner check as the JSON report.
 - A routed React client: landing and scan form, cursor-paginated history, polling progress without
   fabricated percentages, technology reports with expandable evidence, coverage metadata and warnings,
-  and a responsive rail-to-bar layout.
+  a session-aware account screen, and a responsive rail-to-bar layout.
 - A Manifest V3 Chrome extension with a minimal-permission popup that hands the active tab to the web
   app and starts one scan, without holding a second identity or calling the API itself.
 - Database integration tests against a separate `stackscan_test` database.
@@ -46,7 +51,8 @@ See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.
 [`docs/SCANNER.md`](docs/SCANNER.md) for the website scanner's security model and limits,
 [`docs/GITHUB.md`](docs/GITHUB.md) for the GitHub analyzer's API usage, file selection and
 redaction, [`docs/BACKGROUND.md`](docs/BACKGROUND.md) for the scan lifecycle, retries, cache and
-retention, [`docs/FRONTEND.md`](docs/FRONTEND.md) for routes, client data flow and design rules, and
+retention, [`docs/AUTH.md`](docs/AUTH.md) for Google OAuth, sessions, guest merge and PDF export,
+[`docs/FRONTEND.md`](docs/FRONTEND.md) for routes, client data flow and design rules, and
 [`docs/EXTENSION.md`](docs/EXTENSION.md) for the Chrome extension's launcher design, permissions and
 build steps.
 
@@ -83,7 +89,10 @@ npm run dev
 - Health: http://localhost:3000/health · Readiness: http://localhost:3000/health/ready
 
 Open the web app, enter a website or public repository URL, and the report opens at `/scans/:id`.
-`/history` lists the scans created in that browser; `/system` shows live dependency state.
+`/history` lists the scans created in that browser, `/account` signs in with Google when configured,
+and `/system` shows live dependency state. To enable sign-in, set the three `GOOGLE_*` variables in
+`apps/api/.env`; see [`docs/AUTH.md`](docs/AUTH.md). Without them, guest scanning still works and the
+client hides sign-in.
 
 To use the Chrome extension, build it and load `apps/extension/dist` as an unpacked extension at
 `chrome://extensions`. It opens the web app at `VITE_WEB_APP_URL` (default `http://localhost:5173`):

@@ -1,5 +1,6 @@
 import type { ScanFailure } from '@stackscan/shared'
 import { AppError, PermanentScanError, toErrorMessage } from '../lib/errors'
+import { ownerFromScan } from '../lib/owner'
 import type { DatabaseService } from '../services/database'
 import type { DetectionService } from '../services/detection'
 import { reportCacheKey } from '../services/report-cache'
@@ -61,10 +62,14 @@ type ReportCache = Pick<RedisService, 'del'>
  */
 async function deleteCachedReport(
   cache: ReportCache | null,
-  scan: { id: string; guestId: string | null },
+  scan: { id: string; userId: string | null; guestId: string | null },
 ): Promise<void> {
-  if (cache === null || scan.guestId === null) return
-  await cache.del(reportCacheKey(scan.id, scan.guestId))
+  if (cache === null) return
+
+  const owner = ownerFromScan(scan)
+  if (owner === null) return
+
+  await cache.del(reportCacheKey(scan.id, owner))
 }
 
 export function createScanProcessor({

@@ -2,7 +2,9 @@ import type { CreateScanResponse, ScanFailure, ScanReport, ScanSummary } from '@
 import type { FastifyInstance } from 'fastify'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadConfig, type AppConfig } from '../../src/config/env'
+import { SESSION_COOKIE_NAME } from '../../src/lib/auth'
 import { buildServer } from '../../src/server'
+import type { AuthService } from '../../src/services/auth'
 import type { DatabaseService } from '../../src/services/database'
 import type { DetectionService } from '../../src/services/detection'
 import type { ScanQueueService } from '../../src/services/queue'
@@ -22,6 +24,20 @@ const config: AppConfig = loadConfig({
 })
 
 const guestId = 'b'.repeat(64)
+const guestOwner = { kind: 'guest', guestId } as const
+const userId = 'user-1'
+const userOwner = { kind: 'user', userId } as const
+
+function authService(overrides: Partial<AuthService> = {}): AuthService {
+  return {
+    configured: true,
+    authorizationUrl: () => null,
+    signIn: () => Promise.reject(new Error('not used')),
+    resolveUser: () => Promise.resolve(null),
+    signOut: () => Promise.resolve(),
+    ...overrides,
+  }
+}
 
 const database: DatabaseService = {
   probe: () => Promise.resolve({ status: 'up', latencyMs: 1, detail: 'SELECT 1', error: null }),
@@ -33,6 +49,14 @@ const database: DatabaseService = {
   completeScan: () => Promise.resolve(),
   failScan: () => Promise.resolve(),
   deleteScansOlderThan: () => Promise.resolve(0),
+  getScanForOwner: () => Promise.resolve(null),
+  listScansForOwner: () => Promise.resolve({ scans: [], nextCursor: null }),
+  upsertUserByGoogle: () => Promise.resolve(null),
+  createSession: () => Promise.resolve(),
+  findUserBySessionHash: () => Promise.resolve(null),
+  deleteSession: () => Promise.resolve(),
+  mergeGuestScans: () => Promise.resolve(0),
+  deleteExpiredSessions: () => Promise.resolve(0),
   close: () => Promise.resolve(),
 }
 
@@ -116,7 +140,9 @@ afterEach(async () => {
   server = undefined
 })
 
-async function start(services: { scans?: ScanService } = {}): Promise<FastifyInstance> {
+async function start(
+  services: { scans?: ScanService; auth?: AuthService } = {},
+): Promise<FastifyInstance> {
   server = await buildServer({
     config,
     services: {
@@ -125,6 +151,7 @@ async function start(services: { scans?: ScanService } = {}): Promise<FastifyIns
       detection,
       queue,
       scans: services.scans ?? fakeScans(),
+      auth: services.auth ?? authService(),
     },
   })
   return server
@@ -166,7 +193,9 @@ describe('POST /api/v1/scans', () => {
     expect(cookie).toContain('SameSite=Lax')
 
     const input = create.mock.calls[0]?.[0]
-    expect(input?.guestId).toMatch(/^[a-f0-9]{64}$/)
+    const owner = input?.owner
+    expect(owner?.kind).toBe('guest')
+    expect(owner?.kind === 'guest' ? owner.guestId : '').toMatch(/^[a-f0-9]{64}$/)
   })
 
   it('reuses a valid guest cookie instead of issuing another', async () => {
@@ -182,7 +211,7 @@ describe('POST /api/v1/scans', () => {
 
     expect(response.statusCode).toBe(202)
     expect(response.headers['set-cookie']).toBeUndefined()
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ guestId }))
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ owner: guestOwner }))
   })
 
   it('canonicalises a GitHub repository URL', async () => {
@@ -287,7 +316,7 @@ describe('GET /api/v1/scans/:id', () => {
     expect(response.headers['retry-after']).toBe('2')
     expect(response.headers['cache-control']).toBe('no-store')
     expect(response.json<ScanReport>()).toMatchObject({ id: 'scan-1', status: 'PENDING' })
-    expect(get).toHaveBeenCalledWith('scan-1', guestId)
+    expect(get).toHaveBeenCalledWith('scan-1', guestOwner)
   })
 
   it('returns a completed report without a polling hint', async () => {
@@ -342,6 +371,99 @@ describe('GET /api/v1/scans/:id', () => {
     expect(response.statusCode).toBe(404)
     expect(get).not.toHaveBeenCalled()
   })
+
+  it('prefers the session account over the guest cookie', async () => {
+    const get = vi.fn(() => Promise.resolve(report()))
+    const app = await start({
+      scans: fakeScans({ get }),
+      auth: authService({
+        resolveUser: () => Promise.resolve({ id: userId, email: 'p@example.com', name: null }),
+      }),
+    })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1',
+      cookies: { [SESSION_COOKIE_NAME]: 'session-token', stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(get).toHaveBeenCalledWith('scan-1', userOwner)
+  })
+
+  it('falls back to the guest cookie when the session has expired', async () => {
+    const get = vi.fn(() => Promise.resolve(report()))
+    const app = await start({ scans: fakeScans({ get }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1',
+      cookies: { [SESSION_COOKIE_NAME]: 'expired-token', stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(get).toHaveBeenCalledWith('scan-1', guestOwner)
+  })
+})
+
+describe('GET /api/v1/scans/:id/report.pdf', () => {
+  it('returns a PDF for a completed report', async () => {
+    const app = await start({
+      scans: fakeScans({ get: () => Promise.resolve(report({ status: 'COMPLETED' })) }),
+    })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1/report.pdf',
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.headers['content-type']).toBe('application/pdf')
+    expect(response.headers['content-disposition']).toContain('stackscan-scan-1.pdf')
+    expect(response.headers['cache-control']).toBe('no-store')
+    expect(response.rawPayload.subarray(0, 5).toString()).toBe('%PDF-')
+  })
+
+  it('returns 409 for a pending scan', async () => {
+    const app = await start({
+      scans: fakeScans({ get: () => Promise.resolve(report({ status: 'PENDING' })) }),
+    })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1/report.pdf',
+      cookies: { stackscan_guest: guestId },
+    })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.json()).toMatchObject({ error: { code: 'report_not_ready' } })
+  })
+
+  it('returns 404 for another owner', async () => {
+    const app = await start({ scans: fakeScans({ get: () => Promise.resolve(null) }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1/report.pdf',
+      cookies: { stackscan_guest: 'c'.repeat(64) },
+    })
+
+    expect(response.statusCode).toBe(404)
+  })
+
+  it('returns 404 without any owner cookie', async () => {
+    const get = vi.fn(() => Promise.resolve(report({ status: 'COMPLETED' })))
+    const app = await start({ scans: fakeScans({ get }) })
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/scans/scan-1/report.pdf',
+    })
+
+    expect(response.statusCode).toBe(404)
+    expect(get).not.toHaveBeenCalled()
+  })
 })
 
 describe('GET /api/v1/scans', () => {
@@ -370,7 +492,7 @@ describe('GET /api/v1/scans', () => {
 
     expect(response.statusCode).toBe(200)
     expect(response.json()).toEqual({ scans: [summary()], nextCursor: null })
-    expect(list).toHaveBeenCalledWith(guestId, { limit: 20 })
+    expect(list).toHaveBeenCalledWith(guestOwner, { limit: 20 })
   })
 
   it('passes a limit and cursor through to the service', async () => {
@@ -384,7 +506,7 @@ describe('GET /api/v1/scans', () => {
     })
 
     expect(response.statusCode).toBe(200)
-    expect(list).toHaveBeenCalledWith(guestId, { limit: 5, cursor: 'scan-4' })
+    expect(list).toHaveBeenCalledWith(guestOwner, { limit: 5, cursor: 'scan-4' })
     expect(response.json()).toMatchObject({ nextCursor: 'scan-9' })
   })
 

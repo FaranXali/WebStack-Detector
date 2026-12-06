@@ -70,9 +70,9 @@ pass the result across the observation boundary.
 
 ## Request lifecycle
 
-1. `POST /api/v1/scans` validates the target syntax with Zod, issues or reuses the guest cookie and
-   applies the stricter 10/minute rate limit.
-2. A `Scan` row is persisted as `PENDING`, owned by that guest.
+1. `POST /api/v1/scans` validates the target syntax with Zod, resolves the owner (a session user wins
+   over the guest cookie) and applies the stricter 10/minute rate limit.
+2. A `Scan` row is persisted as `PENDING`, owned by that user or guest.
 3. A BullMQ job is enqueued with only the scan id as its payload and as its job id.
 4. The worker claims the scan (`PENDING → PROCESSING`) and runs the appropriate scanner, which
    produces normalized evidence. The claim is the idempotency guard: a completed or failed scan is
@@ -269,6 +269,34 @@ duplicates the web design tokens rather than importing across workspaces so it b
 `apps/web/src/styles/globals.css` remains canonical. `docs/EXTENSION.md` documents permissions, build
 and loading steps, tests and limitations.
 
+## Authentication and reports (Phase 9)
+
+Authentication is optional and layered over the guest model rather than replacing it:
+
+```text
+stackscan_session ──▶ Session(tokenHash) ──▶ User ──▶ owner: { kind: 'user', userId }
+       │ absent or expired
+       ▼
+stackscan_guest ──▶ owner: { kind: 'guest', guestId }
+```
+
+- **The browser never sees a Google token.** The API builds the authorization URL, receives the code
+  and exchanges it with the client secret. Only the verified Google `sub`, email and name are kept.
+- **Proof of login is hashed.** The session cookie carries 256 random bits; the `Session` table stores
+  only their SHA-256 hash. Deleting the row signs that browser out immediately.
+- **`state` is checked before code exchange.** A random state is stored in a short-lived cookie scoped
+  to `/api/v1/auth` and compared with `timingSafeEqual`. A mismatch is a `400`, not a redirect.
+- **Sign-in merges guest history.** One `UPDATE` moves `guestId → userId` on every scan the browser
+  owned, so the owner-XOR CHECK constraint stays valid. A conflicting Google identity is refused.
+- **Ownership is part of every query and cache key.** `getScanForOwner`, `listScansForOwner` and
+  `reportCacheKey` receive a `ScanOwner`; another owner's id behaves exactly like a missing one.
+- **PDF rendering is a separate, server-side renderer.** `pdf-lib` with standard fonts means no font
+  asset to ship and no CSS dependency. WinAnsi-unsupported characters become `?`, and evidence and
+  warnings are capped so a report cannot grow without bound.
+
+`docs/AUTH.md` documents Cloud Console setup, cookies, endpoints, merge semantics and the manual
+verification gap for live Google credentials.
+
 ## Data model
 
 The relational model is documented in [`DATABASE.md`](DATABASE.md). Three properties matter at the
@@ -306,15 +334,17 @@ apps/api/src
   scanner/github/     repository URL policy, REST client, file selection, extraction and scan
   worker/             job processor, BullMQ adapter, retention; own entry point and process
   services/           database, queue producer, scans, report cache, redis, detection, probes
-  routes/             health, /api/v1 system, previews, scan create/list/poll
-  lib/                timeouts, errors, guest cookie, logging, URL redaction
+                      auth, google-oauth, report-pdf
+  routes/             health, /api/v1 system, auth, previews, scan create/list/poll/PDF
+  lib/                timeouts, errors, guest cookie, auth cookies, owner, logging, URL redaction
   types/              Fastify decorator declarations
   generated/prisma    Prisma 7 output, generated, never edited, gitignored
 
 apps/web/src
-  app/                router: landing, history, report, system, not found
-  components/layout   shell, rail, mobile navigation, page header
+  app/                router: landing, history, report, account, system, not found
+  components/layout   shell, rail, mobile navigation, account row, page header
   components/ui       design-system primitives
+  features/auth       session provider and account screen
   features/home       landing page and scan form
   features/scans      history, report, evidence, coverage, status badge, polling hooks
   features/system     the System status screen
@@ -359,7 +389,7 @@ apps/extension
 | A job carries only the scan id                            | Queue payloads are not a trusted target; the worker re-reads the row and the scanner re-validates the address at connection time                     |
 | Permanent failures become `UnrecoverableError`            | Retrying invalid input or an exhausted GitHub window burns quota and delays a known outcome                                                          |
 | Completion rewrites detections in a transaction           | BullMQ is at-least-once; replacing the result makes a redelivery idempotent instead of duplicating evidence                                          |
-| Report cache key includes the guest id                    | A cached report must never cross owners, even if a scan id leaks                                                                                     |
+| Report cache key includes the owner                       | A cached report must never cross owners, even if a scan id leaks; user and guest ids use separate namespaces                                         |
 | Retention is a BullMQ job scheduler                       | No extra cron process; re-registering the same scheduler id on every worker start is idempotent                                                      |
 | Router dependency instead of a hand-rolled history API    | Back/forward, deep links and active navigation are browser behaviour; reproducing them badly is more code than one small dependency                  |
 | No client-side data store                                 | Reports are server truth; a cache would need invalidation rules for a lifecycle the worker already owns                                              |
@@ -369,3 +399,7 @@ apps/extension
 | Extension opens the web app instead of calling the API    | A cross-origin extension request cannot carry the `SameSite=Lax` guest cookie without loosening cookie or host-permission policy                     |
 | Extension requests only `activeTab`                       | Reading the active tab's URL is the whole job; host permissions, content scripts and a background worker would add capability with no product need   |
 | Auto-start is a one-shot guarded effect                   | StrictMode invokes effects twice; a ref plus a cancellable timeout submits exactly once, and removing `autostart` keeps Back from replaying the scan |
+| OAuth is optional and all-or-nothing                      | Guest scanning must keep working; a half-configured client is a startup error instead of a broken button                                             |
+| Sessions store only a SHA-256 hash                        | A database read must not be replayable as a login; the token already has full entropy, so no salt lookup is needed                                   |
+| Guest scans are merged at sign-in                         | The user already created that history; discarding it would make signing in feel like data loss                                                       |
+| The PDF renderer does not share web components            | A PDF must not depend on CSS or client state, and standard fonts keep the download self-contained                                                    |

@@ -11,6 +11,7 @@ const claimed: ClaimedScan = {
   id: 'scan-1',
   target: 'https://example.com',
   scanType: 'WEBSITE',
+  userId: null,
   guestId,
 }
 
@@ -54,6 +55,14 @@ function fakeDatabase(overrides: Partial<DatabaseService> = {}): DatabaseService
     completeScan: () => Promise.resolve(),
     failScan: () => Promise.resolve(),
     deleteScansOlderThan: () => Promise.resolve(0),
+    getScanForOwner: () => Promise.resolve(null),
+    listScansForOwner: () => Promise.resolve({ scans: [], nextCursor: null }),
+    upsertUserByGoogle: () => Promise.resolve(null),
+    createSession: () => Promise.resolve(),
+    findUserBySessionHash: () => Promise.resolve(null),
+    deleteSession: () => Promise.resolve(),
+    mergeGuestScans: () => Promise.resolve(0),
+    deleteExpiredSessions: () => Promise.resolve(0),
     close: () => Promise.resolve(),
     ...overrides,
   }
@@ -98,7 +107,7 @@ describe('createScanProcessor', () => {
     await processor.process('scan-1', firstAttempt)
 
     expect(completeScan).toHaveBeenCalledWith('scan-1', 'WEBSITE', websiteResult)
-    expect(del).toHaveBeenCalledWith(`stackscan:scan:${guestId}:scan-1`)
+    expect(del).toHaveBeenCalledWith(`stackscan:scan:guest:${guestId}:scan-1`)
   })
 
   it('routes a GitHub scan to the GitHub analyzer', async () => {

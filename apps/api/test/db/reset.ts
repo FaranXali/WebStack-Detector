@@ -17,6 +17,7 @@ const TABLES = [
   'Category',
   'Technology',
   'Scan',
+  'Session',
   'User',
 ] as const
 

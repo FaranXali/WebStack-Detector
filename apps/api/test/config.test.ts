@@ -83,4 +83,57 @@ describe('loadConfig', () => {
       /WORKER_CONCURRENCY:/,
     )
   })
+
+  it('defaults to guest-only auth when Google is not configured', () => {
+    const config = loadConfig(validEnv)
+
+    expect(config.webAppUrl).toBe('http://localhost:5173')
+    expect(config.sessionTtlDays).toBe(30)
+    expect(config.googleOAuth).toBeNull()
+  })
+
+  it('builds the OAuth config only when all three values are present', () => {
+    const config = loadConfig({
+      ...validEnv,
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+      GOOGLE_REDIRECT_URI: 'http://localhost:3000/api/v1/auth/google/callback',
+      WEB_APP_URL: 'http://localhost:5173/',
+      SESSION_TTL_DAYS: '7',
+    })
+
+    expect(config.googleOAuth).toEqual({
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+      redirectUri: 'http://localhost:3000/api/v1/auth/google/callback',
+    })
+    expect(config.webAppUrl).toBe('http://localhost:5173')
+    expect(config.sessionTtlDays).toBe(7)
+  })
+
+  it('rejects a partial Google configuration instead of half-enabling sign-in', () => {
+    expect(() => loadConfig({ ...validEnv, GOOGLE_CLIENT_ID: 'client-id' })).toThrow(
+      /GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI must be set together/,
+    )
+  })
+
+  it('requires an http redirect URI and https in production', () => {
+    const google = {
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+    }
+
+    expect(() => loadConfig({ ...validEnv, ...google, GOOGLE_REDIRECT_URI: 'not-a-url' })).toThrow(
+      /GOOGLE_REDIRECT_URI: must be an http:\/\/ or https:\/\/ URL/,
+    )
+
+    expect(() =>
+      loadConfig({
+        ...validEnv,
+        NODE_ENV: 'production',
+        ...google,
+        GOOGLE_REDIRECT_URI: 'http://example.com/api/v1/auth/google/callback',
+      }),
+    ).toThrow(/GOOGLE_REDIRECT_URI: must use https in production/)
+  })
 })

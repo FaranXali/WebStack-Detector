@@ -89,7 +89,26 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  scans Scan[]
+  scans    Scan[]
+  sessions Session[]
+}
+
+/// Opaque server-side sessions.
+///
+/// The cookie carries a random token; only its SHA-256 hash is stored, so a
+/// database read cannot be replayed as a login. Rows expire, and deleting a row
+/// signs that browser out immediately.
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 model Scan {

@@ -76,6 +76,11 @@ current working directory. A `.env` at the repository root will not be picked up
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no       | `60000` / `120`         | Per client IP, all routes                                                                           |
 | `WORKER_CONCURRENCY`                      | no       | `1`                     | Scans one worker runs at once (1–10); keep low without a GitHub token                               |
 | `GITHUB_TOKEN`                            | no       | —                       | Public read-only token for the GitHub analyzer; raises the API limit from 60 to 5,000 requests/hour |
+| `WEB_APP_URL`                             | no       | `http://localhost:5173` | Web origin the OAuth callback redirects to; no trailing slash                                       |
+| `GOOGLE_CLIENT_ID`                        | no       | —                       | Google OAuth client; all three Google values must be set together                                   |
+| `GOOGLE_CLIENT_SECRET`                    | no       | —                       | Server-only secret; never sent to the browser                                                       |
+| `GOOGLE_REDIRECT_URI`                     | no       | —                       | Must be registered in Cloud Console; `https://` in production                                       |
+| `SESSION_TTL_DAYS`                        | no       | `30`                    | Session lifetime (1–365); expired rows stop resolving immediately                                   |
 
 Validation happens once at boot. An invalid or missing value makes the process exit with a list of
 every problem, rather than failing later inside a driver:
@@ -295,11 +300,55 @@ To change background behaviour:
    anonymous quota is 60 requests/hour and one scan can use up to 42.
 3. **Retention** is `RETENTION_DAYS` and `retentionCutoff` in `worker/retention.ts`; the cron pattern
    and scheduler id live in `services/queue.ts`.
-4. **Cache** is `REPORT_CACHE_TTL_SECONDS` in `services/report-cache.ts`. Keep the guest id in the
-   key; removing it would let one owner read another owner's cached report.
+4. **Cache** is `REPORT_CACHE_TTL_SECONDS` in `services/report-cache.ts`. Keep the owner segment in
+   the key (`user:<id>` or `guest:<id>`); removing it would let one owner read another owner's cached
+   report.
 
 The processor tests inject fake database and detection services, so they need neither Redis nor
 PostgreSQL. `docs/BACKGROUND.md` documents the state machine, retry table, cache and retention.
+
+## Authentication workflow
+
+Sign-in is optional. Leave `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI` unset
+and every route keeps working with guest ownership; `/api/v1/auth/google` returns `503`. Setting only
+some of them is a startup error, by design.
+
+Files:
+
+```
+apps/api/src/
+  routes/auth.ts          /auth/google, callback, /auth/me, /auth/logout
+  services/auth.ts        session creation, resolution and guest merge
+  services/google-oauth.ts authorization URL, token exchange, verified userinfo
+  lib/auth.ts             cookie names, token/hash/state helpers, constant-time compare
+  lib/owner.ts            ScanOwner, owner filter and cache segment
+  services/report-pdf.ts  PDF renderer for completed reports
+apps/web/src/features/auth/
+  AuthProvider.tsx        /auth/me state for the whole client
+  AccountPage.tsx         guest, signed-in, unconfigured and result states
+```
+
+To test without Google credentials, use the guest path:
+
+```powershell
+$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+Invoke-RestMethod http://localhost:3000/api/v1/auth/me -WebSession $session
+# user = null, configured = false
+```
+
+With credentials configured, open <http://localhost:5173/account> and use **Continue with Google**.
+The callback is at `/api/v1/auth/google/callback`; it must match the URI registered in Cloud Console
+exactly. After sign-in, `/history` should show the scans created before sign-in. The full setup,
+security model and limitations are in [`AUTH.md`](AUTH.md).
+
+PDF export uses the same owner check as the JSON report:
+
+```powershell
+Invoke-WebRequest -Uri http://localhost:3000/api/v1/scans/<id>/report.pdf `
+  -WebSession $session -OutFile report.pdf
+```
+
+A pending or processing scan returns `409 report_not_ready`; another owner's id returns `404`.
 
 ## Frontend workflow
 
@@ -514,16 +563,18 @@ configuration error at boot.
 
 ### History is empty although scans exist
 
-History is guest-scoped: `GET /api/v1/scans` filters by the `stackscan_guest` cookie, and a different
-browser or a cleared cookie jar legitimately sees nothing. Confirm the scan exists in PostgreSQL:
+History is owner-scoped: `GET /api/v1/scans` filters by the resolved session user or the
+`stackscan_guest` cookie, and a different browser or a cleared cookie jar legitimately sees nothing.
+Confirm the scan exists in PostgreSQL:
 
 ```powershell
-docker compose exec postgres psql -U stackscan -d stackscan -c 'SELECT id, "guestId", status, target FROM "Scan" ORDER BY "createdAt" DESC LIMIT 5;'
+docker compose exec postgres psql -U stackscan -d stackscan -c 'SELECT id, "userId", "guestId", status, target FROM "Scan" ORDER BY "createdAt" DESC LIMIT 5;'
 ```
 
-If the row exists with a `guestId` and the browser has no matching cookie, the history is empty by
-design. Deleting the cookie does not delete the scans; it only removes this browser's access to them.
-Authenticated, cross-device history is Phase 9.
+If the row has a `guestId` and the browser has no matching cookie, the history is empty by design.
+If it has a `userId`, the browser must be signed in as that account. Deleting a cookie does not delete
+the scans; it only removes this browser's access to them. Signing in merges guest scans into the
+account (see [`AUTH.md`](AUTH.md)).
 
 ### A report URL says "Scan unavailable"
 
@@ -622,16 +673,17 @@ they also catch a missing CHECK constraint.
   declared outside that selection is invisible, and very large repositories may report a truncated
   tree (see [`GITHUB.md`](GITHUB.md#known-limitations)).
 - Invalid rules are reported by the loader but not yet surfaced in an API or UI.
-- Scan ownership is a guest cookie, not authentication: clearing it loses access, and there is no
-  cross-device history until Phase 9.
+- Scan ownership is a guest cookie or an optional Google session. Clearing the guest cookie loses
+  access to guest scans; cross-device history requires signing in, and live Google sign-in is not
+  verified here because no credentials are configured.
 - A queued or running scan cannot be cancelled, and a lost job is recovered by starting a new scan
   rather than replaying the old one.
 - The worker and API are separate processes but there is no supervisor or container definition yet;
   production orchestration belongs to Phase 11.
 - 30-day retention is implemented as a daily BullMQ job; it runs only while a worker is alive, so a
   permanently stopped worker also stops deletion.
-- The web client is a guest-scoped SPA: history belongs to one browser cookie, and a deployed static
-  host must rewrite unknown paths to `index.html` for deep links.
+- The web client is a guest-or-account SPA: history belongs to one browser cookie or one session, and
+  a deployed static host must rewrite unknown paths to `index.html` for deep links.
 - Realtime updates are not implemented; a report polls every two seconds, and history refreshes on
   demand rather than when a scan finishes.
 - The Chrome extension is a launcher only: it reads the active tab URL with `activeTab`, then opens the

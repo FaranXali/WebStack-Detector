@@ -1,4 +1,5 @@
 import type {
+  AuthUser,
   GitHubScanResult,
   ProbeResult,
   ScanFailure,
@@ -13,9 +14,11 @@ import { z } from 'zod'
 import { PrismaClient, type Prisma } from '../generated/prisma/client.ts'
 import { elapsedMs, withTimeout } from '../lib/async'
 import { toErrorMessage } from '../lib/errors'
+import { ownerFilter, type ScanOwner } from '../lib/owner'
 import { formatEndpoint } from '../lib/urls'
 import { loadFingerprintRules, type FingerprintRuleLoad } from './fingerprint-rules'
 import { buildDetectionInserts, buildScanMetadata, parseScanMetadata } from './scan-records'
+import type { GoogleIdentity } from './google-oauth'
 
 const PROBE_TIMEOUT_MS = 2000
 
@@ -52,19 +55,32 @@ const driverAdapterErrorSchema = z.object({
 
 const errorCodeSchema = z.object({ code: z.string() })
 
-export interface CreateScanRecordInput {
-  target: string
-  scanType: ScanType
-  /** Opaque guest cookie value; the schema requires exactly one owner. */
-  guestId: string
-}
+export type CreateScanRecordInput =
+  | {
+      target: string
+      scanType: ScanType
+      guestId: string
+      userId?: never
+    }
+  | {
+      target: string
+      scanType: ScanType
+      userId: string
+      guestId?: never
+    }
 
 export interface ClaimedScan {
   id: string
   target: string
   scanType: ScanType
-  /** Null for a user-owned scan; Phase 9 adds those. */
+  userId: string | null
   guestId: string | null
+}
+
+export interface CreateSessionInput {
+  userId: string
+  tokenHash: string
+  expiresAt: Date
 }
 
 export interface ListScansOptions {
@@ -83,11 +99,15 @@ export interface DatabaseService {
   probe(): Promise<ProbeResult>
   /** Enabled fingerprint rules, validated. Used to build the detection engine. */
   loadFingerprintRules(): Promise<FingerprintRuleLoad>
-  /** Creates a PENDING scan owned by a guest. */
+  /** Creates a PENDING scan owned by a guest or a user. */
   createScan(input: CreateScanRecordInput): Promise<{ id: string; createdAt: Date }>
+  /** Returns a scan only when it belongs to this owner; otherwise null. */
+  getScanForOwner(id: string, owner: ScanOwner): Promise<ScanReport | null>
   /** Returns a scan only when it belongs to this guest; otherwise null. */
   getScanForGuest(id: string, guestId: string): Promise<ScanReport | null>
-  /** Guest-scoped history, newest first. A cursor from another guest yields no rows. */
+  /** Owner-scoped history, newest first. A cursor from another owner yields no rows. */
+  listScansForOwner(owner: ScanOwner, options: ListScansOptions): Promise<ScanPage>
+  /** Guest-scoped history; kept as the explicit guest form. */
   listScansForGuest(guestId: string, options: ListScansOptions): Promise<ScanPage>
   /**
    * Moves a scan to PROCESSING and returns what the worker needs.
@@ -105,6 +125,18 @@ export interface DatabaseService {
   failScan(id: string, failure: ScanFailure): Promise<void>
   /** Retention: removes scans created before the cutoff. Returns the count. */
   deleteScansOlderThan(cutoff: Date): Promise<number>
+  /** Finds or creates a user from a verified Google profile. Null on an email conflict. */
+  upsertUserByGoogle(identity: GoogleIdentity): Promise<AuthUser | null>
+  /** Persists the hash of a new session token. */
+  createSession(input: CreateSessionInput): Promise<void>
+  /** Resolves a non-expired session to its user. */
+  findUserBySessionHash(tokenHash: string): Promise<AuthUser | null>
+  /** Deletes one session; signing out is immediate. */
+  deleteSession(tokenHash: string): Promise<void>
+  /** Moves a guest's scans into a user account. Returns how many moved. */
+  mergeGuestScans(guestId: string, userId: string): Promise<number>
+  /** Housekeeping for expired sessions. */
+  deleteExpiredSessions(now: Date): Promise<number>
   close(): Promise<void>
 }
 
@@ -135,6 +167,8 @@ const scanReportInclude = {
     },
   },
 } as const
+
+const authUserSelect = { id: true, email: true, name: true } as const
 
 function toScanReport(row: ScanReportRow): ScanReport {
   return {
@@ -262,32 +296,38 @@ export function createDatabaseService(connectionString: string): DatabaseService
         data: {
           target: input.target,
           scanType: input.scanType,
-          guestId: input.guestId,
           status: 'PENDING',
+          ...(input.userId !== undefined ? { userId: input.userId } : { guestId: input.guestId }),
         },
         select: { id: true, createdAt: true },
       })
     },
 
-    async getScanForGuest(id: string, guestId: string): Promise<ScanReport | null> {
+    async getScanForOwner(id: string, owner: ScanOwner): Promise<ScanReport | null> {
       const row = await client.scan.findFirst({
-        // Ownership is part of the filter, so another guest's scan is
+        // Ownership is part of the filter, so another owner's scan is
         // indistinguishable from a missing one.
-        where: { id, guestId },
+        where: { id, ...ownerFilter(owner) },
         include: scanReportInclude,
       })
 
       return row === null ? null : toScanReport(row)
     },
 
-    async listScansForGuest(guestId: string, options: ListScansOptions): Promise<ScanPage> {
-      // The cursor is a scan id, so it must also belong to this guest. A
+    async getScanForGuest(id: string, guestId: string): Promise<ScanReport | null> {
+      return this.getScanForOwner(id, { kind: 'guest', guestId })
+    },
+
+    async listScansForOwner(owner: ScanOwner, options: ListScansOptions): Promise<ScanPage> {
+      const filter = ownerFilter(owner)
+
+      // The cursor is a scan id, so it must also belong to this owner. A
       // tampered cursor yields an empty page rather than another owner's data.
       const cursorRow =
         options.cursor === undefined
           ? null
           : await client.scan.findFirst({
-              where: { id: options.cursor, guestId },
+              where: { id: options.cursor, ...filter },
               select: { id: true, createdAt: true },
             })
 
@@ -295,7 +335,7 @@ export function createDatabaseService(connectionString: string): DatabaseService
         return { scans: [], nextCursor: null }
       }
 
-      const where: Prisma.ScanWhereInput = { guestId }
+      const where: Prisma.ScanWhereInput = { ...filter }
 
       if (cursorRow !== null) {
         // Ties on createdAt are broken by id so a page boundary cannot repeat or
@@ -332,6 +372,10 @@ export function createDatabaseService(connectionString: string): DatabaseService
       }
     },
 
+    async listScansForGuest(guestId: string, options: ListScansOptions): Promise<ScanPage> {
+      return this.listScansForOwner({ kind: 'guest', guestId }, options)
+    },
+
     async claimScan(id: string): Promise<ClaimedScan | null> {
       const row = await client.scan.findUnique({
         where: { id },
@@ -339,6 +383,7 @@ export function createDatabaseService(connectionString: string): DatabaseService
           id: true,
           target: true,
           scanType: true,
+          userId: true,
           guestId: true,
           status: true,
           startedAt: true,
@@ -358,7 +403,13 @@ export function createDatabaseService(connectionString: string): DatabaseService
         },
       })
 
-      return { id: row.id, target: row.target, scanType: row.scanType, guestId: row.guestId }
+      return {
+        id: row.id,
+        target: row.target,
+        scanType: row.scanType,
+        userId: row.userId,
+        guestId: row.guestId,
+      }
     },
 
     async completeScan(
@@ -414,6 +465,93 @@ export function createDatabaseService(connectionString: string): DatabaseService
 
     async deleteScansOlderThan(cutoff: Date): Promise<number> {
       const result = await client.scan.deleteMany({ where: { createdAt: { lt: cutoff } } })
+      return result.count
+    },
+
+    async upsertUserByGoogle(identity: GoogleIdentity): Promise<AuthUser | null> {
+      const existing = await client.user.findUnique({
+        where: { googleId: identity.googleId },
+        select: authUserSelect,
+      })
+
+      if (existing !== null) {
+        if (existing.email === identity.email && existing.name === identity.name) {
+          return existing
+        }
+
+        return client.user.update({
+          where: { id: existing.id },
+          data: { email: identity.email, name: identity.name },
+          select: authUserSelect,
+        })
+      }
+
+      // The schema allows a user without a googleId, so link such an account
+      // rather than creating a duplicate email. A different googleId already
+      // attached is a conflict the caller must not resolve by merging silently.
+      const byEmail = await client.user.findUnique({
+        where: { email: identity.email },
+        select: { id: true, googleId: true },
+      })
+
+      if (byEmail !== null) {
+        if (byEmail.googleId !== null && byEmail.googleId !== identity.googleId) return null
+
+        return client.user.update({
+          where: { id: byEmail.id },
+          data: { googleId: identity.googleId, name: identity.name },
+          select: authUserSelect,
+        })
+      }
+
+      return client.user.create({
+        data: {
+          googleId: identity.googleId,
+          email: identity.email,
+          name: identity.name,
+        },
+        select: authUserSelect,
+      })
+    },
+
+    async createSession(input: CreateSessionInput): Promise<void> {
+      await client.session.create({
+        data: {
+          userId: input.userId,
+          tokenHash: input.tokenHash,
+          expiresAt: input.expiresAt,
+        },
+      })
+    },
+
+    async findUserBySessionHash(tokenHash: string): Promise<AuthUser | null> {
+      const row = await client.session.findFirst({
+        // Expiry is part of the query: an expired row is not a session, even
+        // before housekeeping removes it.
+        where: { tokenHash, expiresAt: { gt: new Date() } },
+        select: { user: { select: authUserSelect } },
+      })
+
+      return row?.user ?? null
+    },
+
+    async deleteSession(tokenHash: string): Promise<void> {
+      await client.session.deleteMany({ where: { tokenHash } })
+    },
+
+    async mergeGuestScans(guestId: string, userId: string): Promise<number> {
+      // One UPDATE changes both owner columns, so the CHECK constraint always
+      // sees exactly one owner on the final row.
+      const result = await client.scan.updateMany({
+        where: { guestId },
+        data: { guestId: null, userId },
+      })
+
+      return result.count
+    },
+
+    async deleteExpiredSessions(now: Date): Promise<number> {
+      const result = await client.session.deleteMany({ where: { expiresAt: { lt: now } } })
       return result.count
     },
 

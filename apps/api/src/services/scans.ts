@@ -1,5 +1,6 @@
 import type { ScanReport, ScanStatus, ScanType } from '@stackscan/shared'
 import { AppError } from '../lib/errors'
+import type { ScanOwner } from '../lib/owner'
 import type { DatabaseService, ListScansOptions, ScanPage } from './database'
 import type { ScanQueueService } from './queue'
 import { REPORT_CACHE_TTL_SECONDS, reportCacheKey } from './report-cache'
@@ -18,24 +19,24 @@ export interface CreateScanInput {
   type: ScanType
   /** Already canonicalised and syntax-validated by the route. */
   target: string
-  guestId: string
+  owner: ScanOwner
 }
 
 export interface ScanService {
   create(input: CreateScanInput): Promise<CreatedScan>
   /**
-   * Returns null when the scan does not exist *or* belongs to another guest.
+   * Returns null when the scan does not exist *or* belongs to another owner.
    * The two cases are deliberately indistinguishable.
    */
-  get(id: string, guestId: string): Promise<ScanReport | null>
-  /** Newest-first history for one guest. */
-  list(guestId: string, options: ListScansOptions): Promise<ScanPage>
+  get(id: string, owner: ScanOwner): Promise<ScanReport | null>
+  /** Newest-first history for one owner. */
+  list(owner: ScanOwner, options: ListScansOptions): Promise<ScanPage>
 }
 
 export interface ScanServiceDependencies {
   database: Pick<
     DatabaseService,
-    'createScan' | 'failScan' | 'getScanForGuest' | 'listScansForGuest'
+    'createScan' | 'failScan' | 'getScanForOwner' | 'listScansForOwner'
   >
   queue: Pick<ScanQueueService, 'enqueue'>
   cache: Pick<RedisService, 'getJson' | 'setJson'>
@@ -54,7 +55,9 @@ export function createScanService({
       const scan = await database.createScan({
         target: input.target,
         scanType: input.type,
-        guestId: input.guestId,
+        ...(input.owner.kind === 'user'
+          ? { userId: input.owner.userId }
+          : { guestId: input.owner.guestId }),
       })
 
       try {
@@ -78,15 +81,15 @@ export function createScanService({
       }
     },
 
-    async get(id: string, guestId: string): Promise<ScanReport | null> {
-      // The guest is part of the key: a report cached for one owner must never
+    async get(id: string, owner: ScanOwner): Promise<ScanReport | null> {
+      // The owner is part of the key: a report cached for one owner must never
       // be served to another.
-      const key = reportCacheKey(id, guestId)
+      const key = reportCacheKey(id, owner)
       const cached = await cache.getJson<ScanReport>(key)
 
       if (cached !== null && isTerminal(cached.status)) return cached
 
-      const report = await database.getScanForGuest(id, guestId)
+      const report = await database.getScanForOwner(id, owner)
       if (report === null) return null
 
       // In-progress reports change too quickly to cache.
@@ -97,10 +100,10 @@ export function createScanService({
       return report
     },
 
-    async list(guestId: string, options: ListScansOptions): Promise<ScanPage> {
+    async list(owner: ScanOwner, options: ListScansOptions): Promise<ScanPage> {
       // History is deliberately uncached: a new scan, or a scan finishing,
       // must be visible on the next request.
-      return database.listScansForGuest(guestId, options)
+      return database.listScansForOwner(owner, options)
     },
   }
 }
