@@ -1,0 +1,36 @@
+# Build context for the production images.
+#
+# Keep the context small and free of local state. The Dockerfiles copy only the
+# workspace manifests, the API and the web client, so tests, docs, build output
+# and secrets never need to enter the daemon.
+
+.git
+.github
+.gitignore
+.vscode
+.idea
+
+node_modules
+**/node_modules
+
+dist
+**/dist
+coverage
+**/coverage
+.vitest
+**/.vitest
+*.tsbuildinfo
+
+apps/api/test
+apps/web/test
+apps/extension/test
+
+docs
+*.md
+PLAN.md
+
+.env
+.env.*
+**/.env
+**/.env.*
+deploy/production.env

@@ -321,6 +321,46 @@ synthetic ids so unit tests need no database.
 
 `docs/TESTING.md` is the detailed reference.
 
+## Deployment (Phase 11)
+
+The deployed shape keeps the same process boundaries and adds one edge:
+
+```text
+browser ──HTTPS──▶ Caddy ──┬── /          static web build (SPA fallback)
+                           ├── /api/*     api:3000
+                           └── /health*   api:3000
+
+api ──▶ postgres + redis          worker ──▶ postgres + redis
+```
+
+Only Caddy publishes host ports. PostgreSQL, Redis, the API and the worker have no host port, so the
+public surface is exactly the edge. Caddy also makes the browser same-origin with the API, which is
+why the guest and session cookies keep the same `SameSite` policy in production as in development.
+
+Four properties are deliberate:
+
+- **One image, two targets.** `deploy/Dockerfile` builds a shared base, a `tools` target that keeps the
+  Prisma CLI for migrations and seeding, and a `runtime` target with development dependencies pruned
+  for the API and worker. The Prisma client is generated at build time because it is gitignored.
+- **TypeScript runs through `tsx`.** Prisma 7 emits TypeScript into the source tree and the codebase
+  uses extensionless ESM imports; a `tsc` emit would need broad import rewrites for little runtime
+  benefit. `tsx` is a runtime dependency, and the trade-off (startup time, image size) is documented.
+- **Startup is ordered, not hopeful.** `migrate` waits for a healthy PostgreSQL and exits; `seed`
+  waits for a successful migration and exits; `api` and `worker` wait for a successful seed; `web`
+  waits for a healthy API. A failed migration stops the deployment before any process serves traffic.
+- **The edge and the process each own their checks.** The API container probes `/health` (liveness, no
+  dependency I/O). Caddy's container probes its loopback admin endpoint, because checking the public
+  HTTPS listener from inside would need SNI for the site address. External monitoring uses
+  `/health/ready`, which queries PostgreSQL and Redis.
+
+Logs are structured JSON from Pino (API and worker) and Caddy's access logger, collected by Docker's
+`json-file` driver with `10m` × 3 rotation. The worker has no HTTP endpoint; its liveness is the
+process, backed by `restart: unless-stopped`, graceful shutdown and job logs.
+
+The local rehearsal runs the same images with `SITE_ADDRESS=localhost` and Caddy's internal CA on
+non-default ports. A public deployment uses a real domain and automatic ACME certificates. Details and
+the free-tier path are in [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
 ## Data model
 
 The relational model is documented in [`DATABASE.md`](DATABASE.md). Three properties matter at the
@@ -338,6 +378,14 @@ service functions and shared types, so replacing persistence never means rewriti
 ## Repository structure
 
 ```
+compose.prod.yaml     production services, ordering, healthchecks, log rotation, volumes
+deploy/
+  Dockerfile          API/worker image: base → tools (Prisma CLI) / runtime
+  web.Dockerfile      Vite build → Caddy static server
+  Caddyfile           HTTPS, SPA fallback, /api proxy, edge headers, access log
+  production.env.example  every production variable, no secrets
+docs/DEPLOYMENT.md    topology, environment, free tier, backups, upgrades, limits
+
 apps/api
   prisma/
     schema.prisma     models, enums and indexes
@@ -388,42 +436,49 @@ apps/extension
 
 ## Notable decisions
 
-| Decision                                                  | Reason                                                                                                                                               |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Liveness and readiness are separate endpoints             | Liveness must not fail because a dependency blipped; readiness is where dependency truth belongs                                                     |
-| `buildServer()` separate from `listen()`                  | Tests use `fastify.inject()` — no ports, no flaky sockets                                                                                            |
-| Prisma 7 `prisma-client` generator with explicit output   | Prisma 7 emits TypeScript into the repository and requires a driver adapter; implicit `node_modules` generation no longer applies                    |
-| Design tokens in CSS `@theme` (Tailwind 4)                | One file owns the visual language, so consistency does not depend on discipline                                                                      |
-| TypeScript pinned to 5.9.x                                | `typescript-eslint` does not yet support the TypeScript 7 compiler; type-aware linting is worth more than a newer compiler                           |
-| Owner XOR and confidence range added as SQL constraints   | Prisma cannot express CHECK constraints, and the rules must hold for seeds, scripts and workers, not only API routes                                 |
-| Database tests are a separate Vitest project              | `npm test` stays infrastructure-free; `npm run test:db` exercises the real migration SQL against `stackscan_test`                                    |
-| Seed is upsert-only and contains no scans                 | Repeatable in every environment, and no fabricated detection data can ever reach a report                                                            |
-| Engine lives in `apps/api/src/fingerprint`, not a package | The API previews and the worker consume it in one workspace; ESLint enforces the purity boundary that a package boundary would only imply            |
-| Rules are JSONB, validated twice                          | Validation at seed time catches authoring errors; validation at load time means one malformed row cannot break a scan                                |
-| Per-rule fixtures are mandatory                           | The test walks the catalogue and fails on a rule without a fixture, so "supported technology" cannot outrun tested detection                         |
-| Data stores report no version                             | A client library's version is not the server's; reporting one as the other would fabricate a fact                                                    |
-| Scanner resolves DNS and pins the address                 | Validating a hostname and then letting the connector resolve it again is the DNS-rebinding window; pinning closes it                                 |
-| Preview is stateless                                      | A preview is a one-off answer; persisting it would create history the user did not ask for. Persisted scans have their own endpoints                 |
-| Scanner result includes `warnings` and `resources`        | Coverage is part of the answer: a stylesheet that was skipped must be visible, not silently reduce the evidence                                      |
-| GitHub analysis never clones                              | A clone is unbounded disk and network work on untrusted content; a bounded tree plus selected files keeps cost and risk predictable                  |
-| GitHub transport fixes the origin                         | The repository cannot influence the destination host; redirects are re-validated and limited to one same-host hop                                    |
-| `.env` values are redacted before becoming evidence       | Repository content is untrusted, and a preview must not echo a credential into a response or a log                                                   |
-| A GitHub rate limit aborts the scan                       | Returning partial detections would look complete; the caller gets an explicit `503` with the reset time instead                                      |
-| Worker is a separate process from the API                 | A scan can take tens of seconds; keeping it out of request handling means one slow target cannot starve the API, and the queue survives API restarts |
-| A job carries only the scan id                            | Queue payloads are not a trusted target; the worker re-reads the row and the scanner re-validates the address at connection time                     |
-| Permanent failures become `UnrecoverableError`            | Retrying invalid input or an exhausted GitHub window burns quota and delays a known outcome                                                          |
-| Completion rewrites detections in a transaction           | BullMQ is at-least-once; replacing the result makes a redelivery idempotent instead of duplicating evidence                                          |
-| Report cache key includes the owner                       | A cached report must never cross owners, even if a scan id leaks; user and guest ids use separate namespaces                                         |
-| Retention is a BullMQ job scheduler                       | No extra cron process; re-registering the same scheduler id on every worker start is idempotent                                                      |
-| Router dependency instead of a hand-rolled history API    | Back/forward, deep links and active navigation are browser behaviour; reproducing them badly is more code than one small dependency                  |
-| No client-side data store                                 | Reports are server truth; a cache would need invalidation rules for a lifecycle the worker already owns                                              |
-| Polling instead of websockets                             | A scan emits one terminal state after seconds; a socket adds a second transport and reconnect logic for no information the poll lacks                |
-| History is a separate summary endpoint                    | A history row needs a count, not detections; returning full reports would make the list page read evidence it never displays                         |
-| No optimistic "scan created" row                          | The list is fetched from the database, so it cannot show a scan the API rejected or a count that later disagrees with the report                     |
-| Extension opens the web app instead of calling the API    | A cross-origin extension request cannot carry the `SameSite=Lax` guest cookie without loosening cookie or host-permission policy                     |
-| Extension requests only `activeTab`                       | Reading the active tab's URL is the whole job; host permissions, content scripts and a background worker would add capability with no product need   |
-| Auto-start is a one-shot guarded effect                   | StrictMode invokes effects twice; a ref plus a cancellable timeout submits exactly once, and removing `autostart` keeps Back from replaying the scan |
-| OAuth is optional and all-or-nothing                      | Guest scanning must keep working; a half-configured client is a startup error instead of a broken button                                             |
-| Sessions store only a SHA-256 hash                        | A database read must not be replayable as a login; the token already has full entropy, so no salt lookup is needed                                   |
-| Guest scans are merged at sign-in                         | The user already created that history; discarding it would make signing in feel like data loss                                                       |
-| The PDF renderer does not share web components            | A PDF must not depend on CSS or client state, and standard fonts keep the download self-contained                                                    |
+| Decision                                                  | Reason                                                                                                                                                    |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Liveness and readiness are separate endpoints             | Liveness must not fail because a dependency blipped; readiness is where dependency truth belongs                                                          |
+| `buildServer()` separate from `listen()`                  | Tests use `fastify.inject()` — no ports, no flaky sockets                                                                                                 |
+| Prisma 7 `prisma-client` generator with explicit output   | Prisma 7 emits TypeScript into the repository and requires a driver adapter; implicit `node_modules` generation no longer applies                         |
+| Design tokens in CSS `@theme` (Tailwind 4)                | One file owns the visual language, so consistency does not depend on discipline                                                                           |
+| TypeScript pinned to 5.9.x                                | `typescript-eslint` does not yet support the TypeScript 7 compiler; type-aware linting is worth more than a newer compiler                                |
+| Owner XOR and confidence range added as SQL constraints   | Prisma cannot express CHECK constraints, and the rules must hold for seeds, scripts and workers, not only API routes                                      |
+| Database tests are a separate Vitest project              | `npm test` stays infrastructure-free; `npm run test:db` exercises the real migration SQL against `stackscan_test`                                         |
+| Seed is upsert-only and contains no scans                 | Repeatable in every environment, and no fabricated detection data can ever reach a report                                                                 |
+| Engine lives in `apps/api/src/fingerprint`, not a package | The API previews and the worker consume it in one workspace; ESLint enforces the purity boundary that a package boundary would only imply                 |
+| Rules are JSONB, validated twice                          | Validation at seed time catches authoring errors; validation at load time means one malformed row cannot break a scan                                     |
+| Per-rule fixtures are mandatory                           | The test walks the catalogue and fails on a rule without a fixture, so "supported technology" cannot outrun tested detection                              |
+| Data stores report no version                             | A client library's version is not the server's; reporting one as the other would fabricate a fact                                                         |
+| Scanner resolves DNS and pins the address                 | Validating a hostname and then letting the connector resolve it again is the DNS-rebinding window; pinning closes it                                      |
+| Preview is stateless                                      | A preview is a one-off answer; persisting it would create history the user did not ask for. Persisted scans have their own endpoints                      |
+| Scanner result includes `warnings` and `resources`        | Coverage is part of the answer: a stylesheet that was skipped must be visible, not silently reduce the evidence                                           |
+| GitHub analysis never clones                              | A clone is unbounded disk and network work on untrusted content; a bounded tree plus selected files keeps cost and risk predictable                       |
+| GitHub transport fixes the origin                         | The repository cannot influence the destination host; redirects are re-validated and limited to one same-host hop                                         |
+| `.env` values are redacted before becoming evidence       | Repository content is untrusted, and a preview must not echo a credential into a response or a log                                                        |
+| A GitHub rate limit aborts the scan                       | Returning partial detections would look complete; the caller gets an explicit `503` with the reset time instead                                           |
+| Worker is a separate process from the API                 | A scan can take tens of seconds; keeping it out of request handling means one slow target cannot starve the API, and the queue survives API restarts      |
+| A job carries only the scan id                            | Queue payloads are not a trusted target; the worker re-reads the row and the scanner re-validates the address at connection time                          |
+| Permanent failures become `UnrecoverableError`            | Retrying invalid input or an exhausted GitHub window burns quota and delays a known outcome                                                               |
+| Completion rewrites detections in a transaction           | BullMQ is at-least-once; replacing the result makes a redelivery idempotent instead of duplicating evidence                                               |
+| Report cache key includes the owner                       | A cached report must never cross owners, even if a scan id leaks; user and guest ids use separate namespaces                                              |
+| Retention is a BullMQ job scheduler                       | No extra cron process; re-registering the same scheduler id on every worker start is idempotent                                                           |
+| Router dependency instead of a hand-rolled history API    | Back/forward, deep links and active navigation are browser behaviour; reproducing them badly is more code than one small dependency                       |
+| No client-side data store                                 | Reports are server truth; a cache would need invalidation rules for a lifecycle the worker already owns                                                   |
+| Polling instead of websockets                             | A scan emits one terminal state after seconds; a socket adds a second transport and reconnect logic for no information the poll lacks                     |
+| History is a separate summary endpoint                    | A history row needs a count, not detections; returning full reports would make the list page read evidence it never displays                              |
+| No optimistic "scan created" row                          | The list is fetched from the database, so it cannot show a scan the API rejected or a count that later disagrees with the report                          |
+| Extension opens the web app instead of calling the API    | A cross-origin extension request cannot carry the `SameSite=Lax` guest cookie without loosening cookie or host-permission policy                          |
+| Extension requests only `activeTab`                       | Reading the active tab's URL is the whole job; host permissions, content scripts and a background worker would add capability with no product need        |
+| Auto-start is a one-shot guarded effect                   | StrictMode invokes effects twice; a ref plus a cancellable timeout submits exactly once, and removing `autostart` keeps Back from replaying the scan      |
+| OAuth is optional and all-or-nothing                      | Guest scanning must keep working; a half-configured client is a startup error instead of a broken button                                                  |
+| Sessions store only a SHA-256 hash                        | A database read must not be replayable as a login; the token already has full entropy, so no salt lookup is needed                                        |
+| Guest scans are merged at sign-in                         | The user already created that history; discarding it would make signing in feel like data loss                                                            |
+| The PDF renderer does not share web components            | A PDF must not depend on CSS or client state, and standard fonts keep the download self-contained                                                         |
+| Caddy is the only published service                       | One edge owns TLS, compression, security headers and the SPA fallback; the database, queue and application processes stay off the host network            |
+| API and worker share one image with two targets           | The processes run the same code; a `tools` target keeps the Prisma CLI out of the serving image, and `runtime` prunes development dependencies            |
+| `tsx` is a runtime dependency                             | Prisma 7 generated TypeScript and extensionless ESM imports make a `tsc` emit fragile; running TypeScript directly is a documented size/startup trade-off |
+| Migrations and seed are one-shot Compose services         | `service_completed_successfully` gates startup, so a failed schema change cannot leave an API serving against an old database                             |
+| Web healthcheck uses the Caddy admin endpoint             | Checking the public listener from inside the container needs SNI for the site address; the loopback admin API proves the process is alive and configured  |
+| Production configuration is one gitignored env file       | Compose substitution and container `env_file` read the same values, and secrets never enter the Compose file or Git                                       |
+| Logs rotate in Docker instead of growing on disk          | `json-file` at `10m` × 3 bounds each service without adding a log shipper; JSON keeps the API, worker and Caddy formats machine-readable                  |

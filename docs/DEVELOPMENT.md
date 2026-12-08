@@ -98,6 +98,33 @@ The extension has its own optional build-time file, `apps/extension/.env` (templ
 `apps/extension/.env.example`). `VITE_WEB_APP_URL` sets the web origin the popup opens and defaults to
 `http://localhost:5173`. Vite inlines it, so rebuild the extension after changing it.
 
+## Production stack
+
+The production images and Compose stack live in `compose.prod.yaml`, `deploy/Dockerfile`,
+`deploy/web.Dockerfile` and `deploy/Caddyfile`. They are separate from the development
+`compose.yaml`, which only runs PostgreSQL and Redis.
+
+```powershell
+Copy-Item deploy/production.env.example deploy/production.env
+# edit deploy/production.env: SITE_ADDRESS, PUBLIC_ORIGIN, POSTGRES_PASSWORD
+npm run docker:prod:config   # validate substitution and YAML
+npm run docker:prod:up       # build images, migrate, seed, start
+npm run docker:prod:logs     # follow all services
+npm run docker:prod:down     # stop; named volumes keep data
+```
+
+Only Caddy publishes ports. `migrate` and `seed` run once and exit; the API and worker start only
+after the seed succeeds. For a local rehearsal use `SITE_ADDRESS=localhost`,
+`PUBLIC_ORIGIN=https://localhost:8443`, `HTTP_PORT=8080` and `HTTPS_PORT=8443`, then open
+<https://localhost:8443> and accept the internal-CA warning. `curl.exe -k` is the command-line
+equivalent. The public path, Oracle Cloud Always Free steps, DNS, firewall, backups, upgrades and
+health model are in [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
+The container runtime is the same TypeScript source as development: `tsx` is a runtime dependency,
+while the Prisma CLI is confined to the `tools` image used by `migrate` and `seed`. Do not add a
+`tsc` emit without addressing Prisma's generated TypeScript and the extensionless imports; see the
+deployment guide for why.
+
 ## Commands
 
 | Command                                        | Purpose                                              |
@@ -116,8 +143,12 @@ The extension has its own optional build-time file, `apps/extension/.env` (templ
 | `npm run services:up`                          | `docker compose up -d --wait` (blocks until healthy) |
 | `npm run services:status`                      | `docker compose ps`                                  |
 | `npm run services:down`                        | Stop containers; named volumes keep data             |
+| `npm run docker:prod:config`                   | Validate the production Compose configuration        |
+| `npm run docker:prod:up` / `down`              | Build/run or stop the production stack               |
+| `npm run docker:prod:logs`                     | Follow production logs                               |
 | `npm run db:generate` / `npm run db:validate`  | Prisma client and schema                             |
 | `npm run db:migrate`                           | Create/apply migrations in development               |
+| `npm run db:migrate:deploy`                    | Apply pending migrations only (deployment)           |
 | `npm run db:seed`                              | Load technologies, categories and rules (idempotent) |
 | `npm run test:db`                              | Database integration tests (needs PostgreSQL)        |
 | `npm run db:studio --workspace @stackscan/api` | Prisma Studio                                        |
@@ -393,9 +424,9 @@ The guest cookie is HttpOnly, so `document.cookie` will not show it. Inspect it 
 Application → Cookies if you need to confirm ownership while debugging. Deleting it makes existing
 scan ids return `404`, which is the ownership model working, not a routing bug.
 
-Deep links work in development because Vite serves `index.html` for unknown paths. A production static
-host must be configured with the same fallback; otherwise `/scans/:id` needs a server rewrite before
-React Router can render it.
+Deep links work in development because Vite serves `index.html` for unknown paths. The production
+Caddyfile does the same with `try_files {path} /index.html`, so `/scans/:id` works without a separate
+rewrite rule. A different static host must configure that fallback itself.
 
 ## Extension workflow
 
@@ -605,6 +636,41 @@ Chrome loads `apps/extension/dist`, not `src`. Run the build (or `npm run dev:ex
 press the reload icon on the extension card. Also confirm you are editing the workspace that was
 loaded; loading the repository root instead of `apps/extension/dist` produces a missing-manifest error.
 
+### The production stack fails at `migrate`
+
+`seed`, `api`, `worker` and `web` do not start until `migrate` exits successfully, by design. Read the
+actual error:
+
+```powershell
+docker compose --env-file deploy/production.env -f compose.prod.yaml logs migrate
+```
+
+`P1001` means PostgreSQL was not reachable: confirm `postgres` is healthy and that `POSTGRES_PASSWORD`
+is URL-safe (it is embedded in `DATABASE_URL`). A failed SQL migration is not something to patch in
+place: fix it in a new migration locally and redeploy. If a destructive migration already ran, restore
+the backup taken before the upgrade.
+
+### Caddy cannot obtain a certificate
+
+Check `docker compose --env-file deploy/production.env -f compose.prod.yaml logs web` for the ACME
+error. The usual causes are DNS not pointing at the host yet, inbound 80/443 blocked by the cloud
+security list, the OS firewall blocking them, or another process already listening on 80/443. ACME also
+has rate limits; repeated failed attempts can delay a retry. For `SITE_ADDRESS=localhost` no ACME is
+involved: Caddy uses its internal CA, so the browser warning and `curl -k` are expected.
+
+### The web container stays unhealthy
+
+The healthcheck calls Caddy's loopback admin endpoint, so a failure means Caddy is not running or did
+not load its configuration. Read `logs web`; a syntax error in the Caddyfile stops the process. Confirm
+the admin endpoint is still `127.0.0.1:2019` and has not been disabled. The check intentionally does
+not call the public HTTPS listener, because that needs SNI for `SITE_ADDRESS`.
+
+### `docker compose down` kept the data
+
+That is correct. Named volumes survive `down`, including `postgres-data`. Only
+`docker compose --env-file deploy/production.env -f compose.prod.yaml down -v` removes them, which
+deletes the database. Use it only for a deliberate clean install or a rehearsal.
+
 ## Tests
 
 [`TESTING.md`](TESTING.md) is the full reference for strategy, coverage, accuracy, security and
@@ -688,7 +754,9 @@ above.
 
 ## Current limitations
 
-- The API runs through `tsx`; there is no production bundling step yet (Phase 11).
+- The API runs through `tsx` in production as well; there is no compiled bundle. Prisma 7 generated
+  TypeScript and extensionless ESM imports make a `tsc` emit fragile, so this is a deliberate
+  size/startup trade-off documented in [`DEPLOYMENT.md`](DEPLOYMENT.md).
 - The website scanner fetches one page and does not execute JavaScript: `JS_GLOBAL` website rules
   cannot fire, and other pages or client-side routes are not inspected (see
   [`SCANNER.md`](SCANNER.md#known-limitations)).
@@ -701,12 +769,13 @@ above.
   verified here because no credentials are configured.
 - A queued or running scan cannot be cancelled, and a lost job is recovered by starting a new scan
   rather than replaying the old one.
-- The worker and API are separate processes but there is no supervisor or container definition yet;
-  production orchestration belongs to Phase 11.
+- The API and worker are separate processes supervised by Docker Compose on one host. There is no
+  multi-host orchestration, autoscaling or queue-depth alerting.
 - 30-day retention is implemented as a daily BullMQ job; it runs only while a worker is alive, so a
   permanently stopped worker also stops deletion.
-- The web client is a guest-or-account SPA: history belongs to one browser cookie or one session, and
-  a deployed static host must rewrite unknown paths to `index.html` for deep links.
+- The web client is a guest-or-account SPA: history belongs to one browser cookie or one session. The
+  production Caddyfile rewrites unknown paths to `index.html` for deep links; a different static host
+  must do the same.
 - Realtime updates are not implemented; a report polls every two seconds, and history refreshes on
   demand rather than when a scan finishes.
 - The Chrome extension is a launcher only: it reads the active tab URL with `activeTab`, then opens the
@@ -720,3 +789,12 @@ above.
 - `npm audit` reports four advisories (one low, three high), all in the Prisma CLI/development
   dependency chain, not in shipped source. The offered automatic fix downgrades Prisma across a major
   version, so it is deferred.
+- No public deployment was performed from this environment. The production stack was verified locally
+  with Caddy's internal CA; real ACME issuance, DNS and cloud firewall rules remain manual steps in
+  [`DEPLOYMENT.md`](DEPLOYMENT.md).
+- Backups are documented commands, not a scheduled job, and no restore drill has been run against a
+  production host.
+- Docker logs rotate locally but are not shipped to a collector, and there is no queue-depth or
+  failed-job alert.
+- The stack was not load or soak tested. The performance suite guards algorithmic regressions, not
+  capacity.

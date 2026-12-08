@@ -15,8 +15,8 @@ Statuses are only updated when acceptance criteria for the phase are actually me
 | 7     | Frontend                                    | **Complete**             |
 | 8     | Chrome extension                            | **Complete**             |
 | 9     | Authentication and reports                  | **Complete**             |
-| 10    | Testing and QA                              | Not started              |
-| 11    | Deployment                                  | Not started              |
+| 10    | Testing and QA                              | **Complete**             |
+| 11    | Deployment                                  | **Complete**             |
 
 ---
 
@@ -517,7 +517,8 @@ detection quality rather than asserting it.
 - [ ] A real Chrome profile loading the unpacked extension remains a manual check.
 - [ ] The corpus is recorded observations, not live network traffic; live-site and repository spot
       checks remain manual.
-- [ ] Load/soak testing and deployed-environment verification remain for Phase 11.
+- [ ] Load and soak testing remain out of scope; the Phase 11 rehearsal verifies the deployed stack
+      locally.
 
 ### Explicitly out of scope in Phase 10
 
@@ -525,3 +526,60 @@ Live end-to-end OAuth with real credentials, browser automation in Chrome, live-
 datasets, load and soak testing, chaos testing, penetration testing, visual regression testing and
 production monitoring. These require external services, credentials or infrastructure that belong to
 deployment verification, not the local suite.
+
+## Phase 11 — Deployment
+
+**Objective:** make StackScan deployable as one reproducible stack with HTTPS, ordered migrations,
+structured logs, health checks and a documented free-tier path.
+
+### Work items
+
+- [x] Multi-stage API/worker image on `node:24-bookworm-slim`: `tools` target with the Prisma CLI for
+      migrations and seed, `runtime` target with development dependencies pruned and `tsx` kept as a
+      runtime dependency
+- [x] Prisma client generated during the image build, because generated code is gitignored
+- [x] Web image: Vite production build served by `caddy:2-alpine`
+- [x] `compose.prod.yaml` with `postgres`, `redis`, `migrate`, `seed`, `api`, `worker` and `web`;
+      healthchecks, `restart: unless-stopped`, `init`, stop grace periods and named volumes
+- [x] Only Caddy publishes host ports; PostgreSQL, Redis, API and worker stay on the private network
+- [x] One-shot `migrate` and `seed` services ordered before the application processes
+- [x] `db:migrate:deploy` script using `prisma migrate deploy`; the seed remains idempotent
+- [x] Caddy automatic HTTPS, HTTP→HTTPS redirect, SPA fallback, `/api` and `/health*` proxying,
+      compression, JSON access logs and edge security headers
+- [x] Local rehearsal with `SITE_ADDRESS=localhost` and Caddy's internal CA on ports 8080/8443
+- [x] `deploy/production.env.example` with every variable; the real file is gitignored
+- [x] Docker `json-file` log rotation (`10m` × 3) and structured JSON logs from the API, worker and
+      Caddy
+- [x] API liveness healthcheck; PostgreSQL, Redis and Caddy process checks; documented worker
+      liveness model
+- [x] `docs/DEPLOYMENT.md`: topology, environment, local rehearsal, Oracle Cloud Always Free steps,
+      DNS/firewall, migrations, logs, health, backups, upgrades, managed-platform caveats and limits
+- [x] README, plan, architecture, development guide and `.env.example` updates
+
+### Acceptance criteria
+
+- [x] `docker compose --env-file deploy/production.env -f compose.prod.yaml config` validates.
+- [x] Both production images build.
+- [x] The full stack starts; `migrate` applies all four migrations and `seed` loads 26 technologies,
+      9 categories and 92 fingerprints.
+- [x] Rerunning migrate and seed leaves the catalogue unchanged at 26/9/92.
+- [x] HTTPS `/health` and `/api/v1/system` return 200 through Caddy.
+- [x] The web app, static assets and a deep link return the SPA; HTTP returns `308` to HTTPS.
+- [x] Edge security headers are present on static and API responses.
+- [x] A real scan is created over HTTPS, processed by the worker and read back as `COMPLETED`.
+- [x] API and worker run as `uid=1000(node)`.
+- [x] API 3000, PostgreSQL 5432 and Redis 6379 are not published; only Caddy publishes 8080/8443.
+- [x] API, worker and Caddy logs are JSON, and Docker rotation is `10m` × 3.
+- [x] PostgreSQL, Redis, the API and Caddy report healthy; the worker is running.
+- [x] Quality gates pass: 42 files / 510 tests; coverage 82.48% statements, 79.20% branches, 79.58%
+      functions and 85.15% lines; 34 accuracy cases at 100% precision and recall; 5 files / 43 database
+      tests; `format:check`, `lint`, `typecheck` and `build` clean.
+- [ ] Public ACME certificate issuance remains unverified: no domain or cloud account was available.
+- [ ] The Oracle Cloud Always Free steps remain a documented manual path, not an exercised one.
+- [ ] Load/soak testing and queue-depth alerting were not performed.
+
+### Explicitly out of scope in Phase 11
+
+High availability, multi-host orchestration, a container registry with signed digests, a CDN, managed
+log shipping, scheduled backup automation, queue-depth alerting, chaos testing and load testing.
+These are operational maturity items beyond a single-host free-tier deployment.

@@ -13,6 +13,7 @@
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
     "test:db": "tsx test/db/prepare.ts && vitest run --config vitest.db.config.ts",
@@ -35,13 +36,13 @@
     "pdf-lib": "^1.17.1",
     "pg": "8.23.1",
     "pino": "10.4.0",
+    "tsx": "4.23.15",
     "undici": "8.12.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/pg": "8.23.1",
     "pino-pretty": "13.2.0",
-    "prisma": "7.10.1",
-    "tsx": "4.23.15"
+    "prisma": "7.10.1"
   }
 }

@@ -10,12 +10,20 @@ The blueprint is the source of truth for scope, architecture and design; impleme
 
 ## Status
 
-**Phase 10 complete - testing and quality assurance.** The application is covered by unit, route,
-integration, accuracy, security and performance suites: 510 tests across the API, web client and
-extension, 43 database tests against real PostgreSQL, a 34-case labelled detection corpus measured for
-precision and recall, HTTP hardening checks, and bounded-input performance budgets. Google sign-in is
-optional: a guest can scan, keep history and download a PDF without an account, and signing in moves
-the browser's existing scans into the account and keeps future history there. Current capabilities:
+**Phase 11 complete - deployment.** StackScan now ships as a production Docker Compose stack: Caddy
+serves the web build, terminates HTTPS, proxies the API and applies edge security headers; one-shot
+migrate and seed services run before the API and worker; PostgreSQL, Redis, the API and the worker stay
+off the public network; logs are structured JSON with rotation; and PostgreSQL, Redis, the API and
+Caddy have healthchecks while the worker is supervised by its restart policy.
+A local production rehearsal built both images, applied all migrations, completed a real scan through
+the edge, and verified non-root containers and published-port boundaries. A public free-tier
+deployment remains a documented manual path because no cloud account or domain was available here.
+The application is also covered by unit, route, integration, accuracy, security and performance
+suites: 510 tests across the API, web client and extension, 43 database tests against real PostgreSQL,
+a 34-case labelled detection corpus measured for precision and recall, HTTP hardening checks, and
+bounded-input performance budgets. Google sign-in is optional: a guest can scan, keep history and
+download a PDF without an account, and signing in moves the browser's existing scans into the account
+and keeps future history there. Current capabilities:
 
 - Monorepo (npm workspaces) with `apps/web`, `apps/api` and `packages/shared`.
 - Fastify API with environment validation, security headers, CORS and rate limiting.
@@ -47,6 +55,9 @@ the browser's existing scans into the account and keeps future history there. Cu
   integration tests, a 34-case labelled detection corpus measured for precision and recall, HTTP
   security and cookie checks, and bounded-input performance budgets.
 - Local PostgreSQL and Redis via Docker Compose.
+- A production Compose stack (`compose.prod.yaml`) with multi-stage API/worker and web images, Caddy
+  automatic HTTPS, SPA fallback, migrations and seed before startup, healthchecks, non-root processes,
+  JSON logs and Docker log rotation. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 See [`PLAN.md`](PLAN.md) for phase progress, [`docs/DATABASE.md`](docs/DATABASE.md) for the schema,
 [`docs/FINGERPRINTS.md`](docs/FINGERPRINTS.md) for the detection model,
@@ -56,8 +67,9 @@ redaction, [`docs/BACKGROUND.md`](docs/BACKGROUND.md) for the scan lifecycle, re
 retention, [`docs/AUTH.md`](docs/AUTH.md) for Google OAuth, sessions, guest merge and PDF export,
 [`docs/FRONTEND.md`](docs/FRONTEND.md) for routes, client data flow and design rules, and
 [`docs/EXTENSION.md`](docs/EXTENSION.md) for the Chrome extension's launcher design, permissions and
-build steps, and [`docs/TESTING.md`](docs/TESTING.md) for the test strategy, coverage, accuracy,
-security and performance budgets.
+build steps, [`docs/TESTING.md`](docs/TESTING.md) for the test strategy, coverage, accuracy, security
+and performance budgets, and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for Docker, HTTPS,
+migrations, logging, health checks, the free-tier path and operations.
 
 ## Requirements
 
@@ -134,6 +146,23 @@ Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/preview/github 
 Anonymous GitHub access allows 60 requests per hour. Set the optional `GITHUB_TOKEN` (public
 read-only) in `apps/api/.env` for regular use; see [`docs/GITHUB.md`](docs/GITHUB.md).
 
+## Production stack
+
+The production stack runs the same application behind Caddy with automatic HTTPS. Copy the production
+environment template, set `SITE_ADDRESS` and `PUBLIC_ORIGIN`, then build and start:
+
+```powershell
+Copy-Item deploy/production.env.example deploy/production.env
+# edit deploy/production.env: domain, public origin, database password
+npm run docker:prod:up
+npm run docker:prod:logs
+```
+
+Only Caddy publishes ports. `migrate` and `seed` run once before the API and worker start, and the
+database, Redis, API and worker stay on the private Compose network. For a local rehearsal on
+`localhost:8443`, see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md); it also covers DNS, firewall rules,
+the Oracle Cloud Always Free path, backups, upgrades, logging and health checks.
+
 ## Scripts
 
 | Command                                 | Purpose                               |
@@ -150,8 +179,12 @@ read-only) in `apps/api/.env` for regular use; see [`docs/GITHUB.md`](docs/GITHU
 | `npm run test:accuracy`                 | Detection precision/recall report     |
 | `npm run test:db`                       | Database tests (needs PostgreSQL)     |
 | `npm run services:up` / `services:down` | Docker Compose lifecycle              |
+| `npm run docker:prod:config`            | Validate the production Compose file  |
+| `npm run docker:prod:up` / `down`       | Build and run the production stack    |
+| `npm run docker:prod:logs`              | Follow production service logs        |
 | `npm run db:generate` / `db:validate`   | Prisma client and schema checks       |
 | `npm run db:migrate`                    | Create and apply migrations           |
+| `npm run db:migrate:deploy`             | Apply pending migrations only         |
 | `npm run db:seed`                       | Load catalogue and fingerprint rules  |
 
 ## Repository layout
@@ -177,6 +210,7 @@ docs              Blueprint, architecture, development notes
 - [`docs/EXTENSION.md`](docs/EXTENSION.md) - Chrome launcher design, permissions, handoff, build and tests
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) - environment variables, commands, troubleshooting
 - [`docs/TESTING.md`](docs/TESTING.md) - test strategy, coverage, accuracy, security and performance
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) - Docker, HTTPS, migrations, logging, health, free tier
 
 ## Scope
 
