@@ -159,9 +159,19 @@ npm run docker:prod:logs
 ```
 
 Only Caddy publishes ports. `migrate` and `seed` run once before the API and worker start, and the
-database, Redis, API and worker stay on the private Compose network. For a local rehearsal on
-`localhost:8443`, see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md); it also covers DNS, firewall rules,
-the Oracle Cloud Always Free path, backups, upgrades, logging and health checks.
+database, Redis, API and worker stay on the private Compose network. After the stack is healthy, run
+the end-to-end smoke test (add `--insecure` only for the local internal CA):
+
+```powershell
+node deploy/smoke-test.mjs https://stackscan.example.com
+bash deploy/backup.sh
+```
+
+The smoke test checks liveness, readiness and one real scan through Caddy, the API, Redis, the worker
+and PostgreSQL. The backup script writes a compressed `pg_dump` archive under `backups/`. For a local
+rehearsal on `localhost:8443`, see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md); it also covers DNS,
+firewall rules, the Oracle Cloud Always Free path, container hardening, backups, upgrades, logging and
+health checks.
 
 ## Scripts
 
@@ -182,6 +192,7 @@ the Oracle Cloud Always Free path, backups, upgrades, logging and health checks.
 | `npm run docker:prod:config`            | Validate the production Compose file  |
 | `npm run docker:prod:up` / `down`       | Build and run the production stack    |
 | `npm run docker:prod:logs`              | Follow production service logs        |
+| `npm run smoke:prod -- <url>`           | End-to-end production smoke test      |
 | `npm run db:generate` / `db:validate`   | Prisma client and schema checks       |
 | `npm run db:migrate`                    | Create and apply migrations           |
 | `npm run db:migrate:deploy`             | Apply pending migrations only         |

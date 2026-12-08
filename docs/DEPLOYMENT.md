@@ -232,10 +232,15 @@ returns `503` with the failing dependency when either is down; point external mo
 - [ ] Cloud security list exposes only 22 (restricted), 80 and 443.
 - [ ] `docker compose ps` shows no published port for `postgres`, `redis` or `api`.
 - [ ] `docker compose exec api id` prints `uid=1000(node)`.
+- [ ] `docker inspect` shows a read-only root filesystem and `CapDrop: ["ALL"]` for `api`, `worker`
+      and `web`; `web` keeps only `NET_BIND_SERVICE`.
+- [ ] Every service has `no-new-privileges:true`.
+- [ ] `node deploy/smoke-test.mjs https://<SITE_ADDRESS>` passes.
 - [ ] HTTPS serves the app, `/api/v1/system` and `/health/ready`.
 - [ ] A scan created over HTTPS completes and its report can be read back.
+- [ ] `bash deploy/backup.sh` writes a non-empty dump; a restore has been tested.
+- [ ] A cron job or systemd timer runs the backup off the host.
 - [ ] Host packages are patched and unattended upgrades are enabled.
-- [ ] A backup job exists (see below); a backup has been restored once.
 
 ## Migrations and seed
 
@@ -290,6 +295,61 @@ The API's own `CORS_ORIGINS` is set to `PUBLIC_ORIGIN`, and cookies are `Secure`
 the browser reaches the app over HTTPS. If you terminate TLS somewhere else and proxy plain HTTP to
 Caddy, set `PUBLIC_ORIGIN` to the real external origin and ensure forwarded headers are preserved.
 
+## Container hardening
+
+The production Compose file reduces what each process can do if it is compromised:
+
+| Service           | Filesystem           | Capabilities                          | Other                                          |
+| ----------------- | -------------------- | ------------------------------------- | ---------------------------------------------- |
+| `api`, `worker`   | read-only root       | all dropped                           | `no-new-privileges`, `/tmp` tmpfs, `HOME=/tmp` |
+| `migrate`, `seed` | read-only root       | all dropped                           | `no-new-privileges`, `/tmp` tmpfs, `HOME=/tmp` |
+| `web` (Caddy)     | read-only root       | all dropped except `NET_BIND_SERVICE` | `no-new-privileges`, `/tmp` tmpfs              |
+| `postgres`        | writable data volume | default                               | `no-new-privileges`                            |
+| `redis`           | writable data volume | default                               | `no-new-privileges`                            |
+
+Why the differences:
+
+- **The application processes do not need to write to their image.** Node, `tsx` and Prisma only need
+  a temporary directory, so `/tmp` is a tmpfs and `HOME` points there. A read-only root stops a
+  compromised process from modifying code or dropping a payload into the image.
+- **Dropping all capabilities** removes `CHOWN`, `SETUID`, `NET_RAW` and the rest. The API and worker
+  never bind a privileged port, so they need none.
+- **Caddy binds 80/443**, so it keeps only `NET_BIND_SERVICE`. It still runs as root inside the
+  container because the official `caddy:2-alpine` image has no unprivileged user. The container has a
+  read-only root, one capability and no way to gain more. Running Caddy as a custom non-root user would
+  require building that user, chowning the certificate volumes and remapping ports; it is not included.
+- **PostgreSQL and Redis keep their default capabilities** because their entrypoints drop privileges and
+  manage data-directory ownership. They still get `no-new-privileges`; giving them an incomplete
+  capability set risks breaking startup for little benefit.
+
+The API is not published, and Fastify sets `trustProxy` in production, so Caddy's forwarded client IP
+is used for rate limiting while a direct client cannot spoof it. The Caddy admin API stays on
+`127.0.0.1:2019` inside the web container.
+
+## Smoke test
+
+After a deploy, `deploy/smoke-test.mjs` checks the whole path rather than a single endpoint:
+
+```bash
+node deploy/smoke-test.mjs https://stackscan.example.com
+```
+
+It verifies `/health`, `/health/ready`, creates one persisted website scan, keeps the guest cookie and
+polls until the worker reports `COMPLETED`. It uses only Node's built-in `fetch`, so it needs no
+dependency on the server.
+
+For the local rehearsal, Caddy uses its internal CA:
+
+```bash
+node deploy/smoke-test.mjs https://localhost:8443 --insecure
+```
+
+`--insecure` disables TLS verification and is only for `localhost`; never use it against a real
+domain. Other options: `--target=<url>` changes the scan target (default `https://example.com`) and
+`--timeout=<seconds>` changes the terminal-state timeout (default 90). Exit codes are `0` for success,
+`1` for a failed check and `2` for a bad invocation. The same command is available as
+`npm run smoke:prod -- https://stackscan.example.com`.
+
 ## Logging
 
 Both Node processes use Pino. In production `NODE_ENV=production` selects structured JSON with no
@@ -336,7 +396,21 @@ the deployment as production-grade.
 PostgreSQL is the only state that cannot be recreated. Redis holds the queue and a short report cache;
 losing it loses queued jobs, not completed reports. Caddy certificates are reissuable.
 
-Take a compressed logical backup:
+The repository includes `deploy/backup.sh`. It writes a compressed `pg_dump` archive, refuses to leave
+an empty file, sets a restrictive umask and prunes old dumps:
+
+```bash
+bash deploy/backup.sh
+OUT_DIR=/var/backups/stackscan RETENTION_DAYS=30 bash deploy/backup.sh
+```
+
+`backups/` is gitignored. Schedule it on the host, for example:
+
+```cron
+0 3 * * * cd /opt/StackScan && OUT_DIR=/var/backups/stackscan RETENTION_DAYS=30 bash deploy/backup.sh >> /var/log/stackscan-backup.log 2>&1
+```
+
+The equivalent manual command is:
 
 ```bash
 docker compose --env-file deploy/production.env -f compose.prod.yaml exec -T postgres \
@@ -403,30 +477,38 @@ confirm that the worker actually consumes jobs.
 
 ## Verification status
 
-What was actually run in Phase 11, on Docker Desktop with `SITE_ADDRESS=localhost`, ports 8080/8443:
+What was actually run in the Phase 11 rehearsal and the post-phase hardening pass, on Docker Desktop
+with `SITE_ADDRESS=localhost`, ports 8080/8443:
 
-| Check                                                         | Result                                     |
-| ------------------------------------------------------------- | ------------------------------------------ |
-| `docker compose ... config` validates                         | Passed                                     |
-| Both images build                                             | Passed                                     |
-| `migrate` applies all four migrations                         | Passed                                     |
-| `seed` loads 26 technologies, 9 categories, 92 fingerprints   | Passed                                     |
-| Rerunning migrate/seed leaves counts unchanged                | Passed (26/9/92)                           |
-| HTTPS `/health` and `/api/v1/system` return 200               | Passed                                     |
-| Web app and static assets return 200 through Caddy            | Passed                                     |
-| Deep link `/reports/example` returns the SPA                  | Passed                                     |
-| HTTP returns `308` to HTTPS                                   | Passed                                     |
-| Security headers present on static and API responses          | Passed                                     |
-| `api` and `worker` run as `uid=1000(node)`                    | Passed                                     |
-| API 3000, PostgreSQL 5432 and Redis 6379 are not published    | Passed                                     |
-| Only Caddy publishes 8080/8443                                | Passed                                     |
-| A scan completes through Caddy → API → Redis → worker         | Passed                                     |
-| API, worker and Caddy logs are JSON                           | Passed                                     |
-| Log rotation is `10m` × `3` files                             | Passed                                     |
-| Four healthchecked services report healthy; worker is running | Passed                                     |
-| Public ACME issuance for a real domain                        | **Not verified** (no domain/cloud account) |
-| Oracle Cloud instance, DNS and firewall rules                 | **Not verified** (manual steps above)      |
-| Load/soak testing and queue-depth alerting                    | **Not performed**                          |
+| Check                                                         | Result                                               |
+| ------------------------------------------------------------- | ---------------------------------------------------- |
+| `docker compose ... config` validates                         | Passed                                               |
+| Both images build                                             | Passed                                               |
+| `migrate` applies all four migrations                         | Passed                                               |
+| `seed` loads 26 technologies, 9 categories, 92 fingerprints   | Passed                                               |
+| Rerunning migrate/seed leaves counts unchanged                | Passed (26/9/92)                                     |
+| HTTPS `/health` and `/api/v1/system` return 200               | Passed                                               |
+| Web app and static assets return 200 through Caddy            | Passed                                               |
+| Deep link `/reports/example` returns the SPA                  | Passed                                               |
+| HTTP returns `308` to HTTPS                                   | Passed                                               |
+| Security headers present on static and API responses          | Passed                                               |
+| `api` and `worker` run as `uid=1000(node)`                    | Passed                                               |
+| API 3000, PostgreSQL 5432 and Redis 6379 are not published    | Passed                                               |
+| Only Caddy publishes 8080/8443                                | Passed                                               |
+| A scan completes through Caddy → API → Redis → worker         | Passed                                               |
+| API, worker and Caddy logs are JSON                           | Passed                                               |
+| Log rotation is `10m` × `3` files                             | Passed                                               |
+| Four healthchecked services report healthy; worker is running | Passed                                               |
+| Read-only root and dropped capabilities on app/web containers | Passed                                               |
+| `no-new-privileges` on every service                          | Passed                                               |
+| Smoke test: health, readiness and a completed scan            | Passed                                               |
+| `deploy/backup.sh` writes a non-empty dump                    | Passed (36 KB)                                       |
+| Dump restores into a scratch database                         | Passed (26 technologies, 2 scans)                    |
+| Scheduled backup (cron/systemd)                               | **Not configured**                                   |
+| Non-root Caddy                                                | **Not implemented** (root + `NET_BIND_SERVICE` only) |
+| Public ACME issuance for a real domain                        | **Not verified** (no domain/cloud account)           |
+| Oracle Cloud instance, DNS and firewall rules                 | **Not verified** (manual steps above)                |
+| Load/soak testing and queue-depth alerting                    | **Not performed**                                    |
 
 ## Known limitations
 
@@ -436,7 +518,12 @@ What was actually run in Phase 11, on Docker Desktop with `SITE_ADDRESS=localhos
   horizontal scaling.
 - The worker has no HTTP health endpoint and no queue-depth alert.
 - Docker logs are local and rotate at 30 MB per service; there is no log shipper.
-- Backups are manual commands; no scheduled job is included.
+- `deploy/backup.sh` is included, but no cron job or systemd timer is installed; scheduling is a host
+  responsibility.
+- Caddy still runs as root inside its container. It has a read-only root, all capabilities dropped
+  except `NET_BIND_SERVICE` and `no-new-privileges`, but it is not an unprivileged process.
+- The smoke test depends on an external target (`example.com` by default). If outbound access is
+  blocked, pass `--target=<reachable-url>` or expect a failed scan.
 - The web image serves the client through Caddy. A separate CDN is not configured.
 - Images are rebuilt from source on the host; there is no registry, image signing or pinned digest
   workflow.

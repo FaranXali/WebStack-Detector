@@ -583,3 +583,42 @@ structured logs, health checks and a documented free-tier path.
 High availability, multi-host orchestration, a container registry with signed digests, a CDN, managed
 log shipping, scheduled backup automation, queue-depth alerting, chaos testing and load testing.
 These are operational maturity items beyond a single-host free-tier deployment.
+
+---
+
+## Post-blueprint hardening
+
+**Objective:** reduce the blast radius of a compromised container and make deployment verification and
+backup repeatable, without adding product features or new dependencies.
+
+### Completed
+
+- [x] `no-new-privileges:true` on every service in `compose.prod.yaml`.
+- [x] Read-only root filesystem and `cap_drop: [ALL]` on `api`, `worker`, `migrate`, `seed` and `web`;
+      `/tmp` is a tmpfs and `HOME=/tmp` for the processes that need a writable temp directory.
+- [x] Caddy keeps only `NET_BIND_SERVICE`; its certificate/config volumes remain the only writable
+      state.
+- [x] `deploy/smoke-test.mjs`: dependency-free liveness, readiness and one real scan, with `--target`,
+      `--timeout` and local-only `--insecure` options.
+- [x] `deploy/backup.sh`: compressed `pg_dump`, empty-file guard, `umask 077`, retention pruning and a
+      gitignored `backups/` directory.
+- [x] `npm run smoke:prod` script.
+- [x] Documentation updates in `docs/DEPLOYMENT.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md` and
+      `README.md`.
+
+### Verified locally
+
+- [x] Hardened stack builds, migrates, seeds and reports healthy.
+- [x] `docker inspect` shows read-only roots and dropped capabilities for the application and web
+      containers, with only `NET_BIND_SERVICE` added to Caddy.
+- [x] Smoke test passed against `https://localhost:8443 --insecure`.
+- [x] Backup produced a 36 KB dump and restored into a scratch database (26 technologies, 2 scans);
+      the scratch database was dropped afterwards.
+
+### Still open
+
+- [ ] Public ACME issuance, DNS and cloud firewall verification need a real domain and cloud account.
+- [ ] A scheduled backup job (cron/systemd) is documented but not installed here.
+- [ ] Caddy still runs as root inside its container; it is capability-limited but not unprivileged.
+- [ ] Load/soak testing and queue-depth alerting remain unperformed.
+- [ ] Live Google OAuth and loading the unpacked extension in a real Chrome profile remain manual.

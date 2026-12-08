@@ -33,6 +33,9 @@ logs/
 *.log
 npm-debug.log*
 
+# Database backups (never commit dumps)
+backups/
+
 # Editor / OS
 .DS_Store
 Thumbs.db

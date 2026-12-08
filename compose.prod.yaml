@@ -28,6 +28,8 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: stackscan
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/production.env}
@@ -45,6 +47,8 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command: ['redis-server', '--appendonly', 'yes']
     volumes:
       - redis-data:/data
@@ -62,11 +66,19 @@ services:
     command: ['npm', 'run', 'db:migrate:deploy', '--workspace', '@stackscan/api']
     environment:
       NODE_ENV: production
+      HOME: /tmp
       DATABASE_URL: postgresql://stackscan:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/production.env}@postgres:5432/stackscan?schema=public
     depends_on:
       postgres:
         condition: service_healthy
     restart: 'no'
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     logging: *default-logging
 
   # Idempotent catalogue load. It never re-enables a rule an operator disabled.
@@ -75,11 +87,19 @@ services:
     command: ['npm', 'run', 'db:seed', '--workspace', '@stackscan/api']
     environment:
       NODE_ENV: production
+      HOME: /tmp
       DATABASE_URL: postgresql://stackscan:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/production.env}@postgres:5432/stackscan?schema=public
     depends_on:
       migrate:
         condition: service_completed_successfully
     restart: 'no'
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     logging: *default-logging
 
   api:
@@ -91,6 +111,7 @@ services:
       - deploy/production.env
     environment:
       NODE_ENV: production
+      HOME: /tmp
       API_HOST: 0.0.0.0
       API_PORT: 3000
       DATABASE_URL: postgresql://stackscan:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/production.env}@postgres:5432/stackscan?schema=public
@@ -116,6 +137,13 @@ services:
       retries: 5
       start_period: 20s
     stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     logging: *default-logging
 
   worker:
@@ -127,6 +155,7 @@ services:
       - deploy/production.env
     environment:
       NODE_ENV: production
+      HOME: /tmp
       DATABASE_URL: postgresql://stackscan:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/production.env}@postgres:5432/stackscan?schema=public
       REDIS_URL: redis://redis:6379
     depends_on:
@@ -138,6 +167,13 @@ services:
         condition: service_completed_successfully
     # Give an active scan time to finish before Docker sends SIGKILL.
     stop_grace_period: 2m
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     logging: *default-logging
 
   web:
@@ -145,6 +181,7 @@ services:
       context: .
       dockerfile: deploy/web.Dockerfile
     restart: unless-stopped
+    init: true
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in deploy/production.env}
       HTTP_PORT: ${HTTP_PORT:-80}
@@ -168,6 +205,19 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+    stop_grace_period: 10s
+    # Caddy writes certificates and config to named volumes, so only its root
+    # filesystem is read-only. NET_BIND_SERVICE is the one capability it needs
+    # to listen on 80/443; everything else is dropped.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     logging: *default-logging
 
 volumes:

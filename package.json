@@ -41,7 +41,8 @@
     "docker:prod:config": "docker compose --env-file deploy/production.env -f compose.prod.yaml config",
     "docker:prod:up": "docker compose --env-file deploy/production.env -f compose.prod.yaml up -d --build",
     "docker:prod:down": "docker compose --env-file deploy/production.env -f compose.prod.yaml down",
-    "docker:prod:logs": "docker compose --env-file deploy/production.env -f compose.prod.yaml logs -f"
+    "docker:prod:logs": "docker compose --env-file deploy/production.env -f compose.prod.yaml logs -f",
+    "smoke:prod": "node deploy/smoke-test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

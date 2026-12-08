@@ -111,6 +111,8 @@ npm run docker:prod:config   # validate substitution and YAML
 npm run docker:prod:up       # build images, migrate, seed, start
 npm run docker:prod:logs     # follow all services
 npm run docker:prod:down     # stop; named volumes keep data
+node deploy/smoke-test.mjs https://localhost:8443 --insecure   # end-to-end check
+bash deploy/backup.sh        # compressed PostgreSQL dump in backups/
 ```
 
 Only Caddy publishes ports. `migrate` and `seed` run once and exit; the API and worker start only
@@ -146,6 +148,7 @@ deployment guide for why.
 | `npm run docker:prod:config`                   | Validate the production Compose configuration        |
 | `npm run docker:prod:up` / `down`              | Build/run or stop the production stack               |
 | `npm run docker:prod:logs`                     | Follow production logs                               |
+| `npm run smoke:prod -- <url>`                  | Liveness, readiness and one real scan                |
 | `npm run db:generate` / `npm run db:validate`  | Prisma client and schema                             |
 | `npm run db:migrate`                           | Create/apply migrations in development               |
 | `npm run db:migrate:deploy`                    | Apply pending migrations only (deployment)           |
