@@ -137,8 +137,16 @@ describe('fetchResource', () => {
     ).rejects.toMatchObject({ code: 'fetch_failed' })
   })
 
-  it('rejects non-success responses', async () => {
+  it('rejects a client-error response with the target status', async () => {
     const send: HttpSend = () => Promise.resolve(response({ status: 404 }))
+
+    await expect(
+      fetchResource('https://example.com/', { ...baseOptions, send }),
+    ).rejects.toMatchObject({ code: 'http_error', statusCode: 404 })
+  })
+
+  it('rejects a server-error response as a retryable gateway error', async () => {
+    const send: HttpSend = () => Promise.resolve(response({ status: 503 }))
 
     await expect(
       fetchResource('https://example.com/', { ...baseOptions, send }),

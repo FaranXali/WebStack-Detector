@@ -195,6 +195,28 @@ describe('classifyScanFailure', () => {
     })
   })
 
+  it('does not retry a target that refuses the request with a 4xx', () => {
+    expect(
+      classifyScanFailure(
+        new AppError('http_error', 'The site returned HTTP 403 for example.com.', 403),
+      ),
+    ).toEqual({
+      failure: { code: 'http_error', message: 'The site returned HTTP 403 for example.com.' },
+      retryable: false,
+    })
+  })
+
+  it('retries a target server error', () => {
+    expect(
+      classifyScanFailure(
+        new AppError('http_error', 'The site returned HTTP 500 for example.com.', 502),
+      ),
+    ).toEqual({
+      failure: { code: 'http_error', message: 'The site returned HTTP 500 for example.com.' },
+      retryable: true,
+    })
+  })
+
   it('wraps an unexpected error as a retryable scan failure', () => {
     expect(classifyScanFailure(new Error('socket hang up'))).toEqual({
       failure: { code: 'scan_failed', message: 'socket hang up' },

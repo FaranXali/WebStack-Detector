@@ -148,10 +148,16 @@ export async function fetchResource(
     }
 
     if (response.status < 200 || response.status >= 300) {
+      // A 4xx from the target is permanent for this scan: the page is missing,
+      // forbidden or otherwise refusing us, and another attempt seconds later
+      // sees the same answer. Keep the upstream status so the worker's retry
+      // policy (4xx is not retried) applies. A 5xx is still a transient gateway
+      // problem, so it stays a retryable 502.
+      const clientError = response.status >= 400 && response.status < 500
       throw new AppError(
         'http_error',
         `The site returned HTTP ${response.status} for ${target.hostname}.`,
-        502,
+        clientError ? response.status : 502,
       )
     }
 

@@ -111,20 +111,20 @@ ephemeral port. It is not wired to environment configuration anywhere; productio
 
 ## Errors
 
-| Code                       | Status | Meaning                                                    |
-| -------------------------- | ------ | ---------------------------------------------------------- |
-| `invalid_request`          | 400    | Body is not `{ "url": string }`                            |
-| `invalid_url`              | 400    | Incomplete URL, unsupported scheme or embedded credentials |
-| `blocked_target`           | 400    | Private/reserved address, disallowed port or downgrade     |
-| `host_not_found`           | 400    | DNS returned no answer                                     |
-| `too_many_redirects`       | 400    | More than five redirects                                   |
-| `response_too_large`       | 413    | Document or stylesheet exceeded its byte cap               |
-| `unsupported_content_type` | 415    | Not HTML (or not CSS for a stylesheet)                     |
-| `http_error`               | 502    | The site answered with a non-2xx status                    |
-| `fetch_failed`             | 502    | Connection/DNS/TLS failure                                 |
-| `timeout`                  | 504    | Request or total deadline exceeded                         |
-| `rules_unavailable`        | 503    | No rules, or the database could not be read                |
-| `rate_limited`             | 429    | Per-client request limit                                   |
+| Code                       | Status  | Meaning                                                    |
+| -------------------------- | ------- | ---------------------------------------------------------- |
+| `invalid_request`          | 400     | Body is not `{ "url": string }`                            |
+| `invalid_url`              | 400     | Incomplete URL, unsupported scheme or embedded credentials |
+| `blocked_target`           | 400     | Private/reserved address, disallowed port or downgrade     |
+| `host_not_found`           | 400     | DNS returned no answer                                     |
+| `too_many_redirects`       | 400     | More than five redirects                                   |
+| `response_too_large`       | 413     | Document or stylesheet exceeded its byte cap               |
+| `unsupported_content_type` | 415     | Not HTML (or not CSS for a stylesheet)                     |
+| `http_error`               | 4xx/502 | The site answered 4xx (permanent) or 5xx (retried)         |
+| `fetch_failed`             | 502     | Connection/DNS/TLS failure                                 |
+| `timeout`                  | 504     | Request or total deadline exceeded                         |
+| `rules_unavailable`        | 503     | No rules, or the database could not be read                |
+| `rate_limited`             | 429     | Per-client request limit                                   |
 
 Error messages come from `AppError`, so they are specific without exposing internals. Unexpected 5xx
 messages are still hidden in production.

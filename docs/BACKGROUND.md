@@ -200,6 +200,9 @@ classifies every failure before deciding:
 | `AppError` with a 5xx status (e.g. scanner timeout)           | yes      | Transient network condition                                |
 | Unexpected error                                              | yes      | May be a dropped connection or a database restart          |
 
+The website fetcher preserves a target's 4xx as the `AppError` status, so a page that answers `403` or
+`404` is recorded as failed on the first attempt; a target 5xx stays a retryable `502`.
+
 A permanent failure is marked `FAILED` immediately and rethrown as a `PermanentScanError`; the worker
 maps that to BullMQ's `UnrecoverableError`, so BullMQ does not schedule the remaining attempts. A
 transient failure is rethrown unchanged until the final attempt, where the scan is marked `FAILED`.
